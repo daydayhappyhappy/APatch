@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# APatch 云编译脚本，只做以下八件事：
+# APatch 云编译脚本，只做以下九件事：
 #   1. 包名 me.bmax.apatch -> com.mi.apatch
 #      （namespace + applicationId + Java/AIDL 目录 + Manifest + proguard +
 #       JNI FindClass 斜杠路径 + Rust DEFAULT_PACKAGE 全量同步）
@@ -22,10 +22,13 @@
 #      代价：每轮编译都要重新修补并刷入 boot，且不能覆盖安装旧包。
 #   6. 设置页精简：语言选项隐藏，发送日志与卸载入口连同相关对话框一并剔除
 #      （主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
-#   7. 导航栏精简：系统模块（APM）入口剔除，主界面卡片点击改跳超级用户页；
+#   7. 导航栏精简：系统模块（APM）入口剔除，Miuix 主界面卡片点击改跳超级用户页，
+#      标题同步改成"超级用户"、数量改取 suCount（不再显示"系统模块"+APM 数量）；
 #      内核模块图标改用主题页"界面风格"选项的 Icons.Rounded.Dashboard
 #   8. 页面切换全部直接跳转：pager 用 scrollToPage 瞬时切页（不再滚过中间页）、
 #      去掉滑屏滚动动画与 NavHost 转场动画，userScrollEnabled 保持 false
+#   9. 模糊效果默认关闭：MainActivity 启动读取 / Backdrop 全局初始值 /
+#      ThemeState / ThemeViewModel 四处同步为 false（开关保留，可手动打开）
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
@@ -627,8 +630,25 @@ t = sub_text(t, """                        onApmClick = {
                             if (index != -1) navigator.switchToTab(index)
                         },
 """, "HomeMiuix.kt: onApmClick 跳转")
+# 卡片文字与数字也要跟着换：只改跳转的话，界面仍显示"系统模块"+系统模块数量，
+# 点进去却是超级用户页，语义对不上。R.string.su_title 中文即"超级用户"。
+t = sub_text(t, "                        apmCount = uiState.apmCount,\n",
+             "                        suCount = uiState.suCount,\n",
+             "HomeMiuix.kt: 卡片数量改取 suCount")
 write(hm, t)
-print("[+] 导航栏精简：系统模块剔除 / 卡片入口改跳超级用户 / 内核模块改用界面风格图标 Dashboard")
+
+hsc = "app/src/main/java/" + new_path + "/ui/page/home/HomeStatsCardMiuix.kt"
+t = read(hsc)
+t = sub_text(t, "    apmCount: Int,\n", "    suCount: Int,\n",
+             "HomeStatsCardMiuix.kt: KStatusCard 参数改名")
+t = sub_text(t, "                            text = stringResource(R.string.apm),\n",
+             "                            text = stringResource(R.string.su_title),\n",
+             "HomeStatsCardMiuix.kt: 卡片标题改超级用户")
+t = sub_text(t, "                            text = apmCount.toString(),\n",
+             "                            text = suCount.toString(),\n",
+             "HomeStatsCardMiuix.kt: 卡片数量改 suCount")
+write(hsc, t)
+print("[+] 导航栏精简：系统模块剔除 / 卡片入口与标题、数量同步改超级用户 / 内核模块改用界面风格图标 Dashboard")
 
 # --------------------------------------------------- 6.7 页面切换改为直接跳转
 #     上游 MainPagerState.animateToPage 用 pagerState.scroll + animate 平滑滚动，
@@ -737,6 +757,24 @@ t = drop_imports(t, [
 write(ng, t)
 print("[+] 页面切换改为直接跳转：pager 瞬时切页 / 去掉滑屏滚动动画与 NavHost 转场")
 
+# --------------------------------------------------- 6.8 模糊效果默认关闭
+#     和 check_update 一样是"多处默认值"问题：ThemeViewModel 只在打开主题页时
+#     才创建，启动阶段真正生效的是 MainActivity.onCreate 里直接读 prefs 给全局
+#     blurEnabled 赋值；Backdrop.kt 的全局初始值、ThemeState 的初始值也都要同步。
+#     只改其中一处，会出现"开关显示关但仍有模糊"或首帧闪一下模糊。
+#     开关本身保留，setBlurEnabled 写入 true 后照常生效。
+sub("app/src/main/java/" + new_path + "/ui/MainActivity.kt",
+    'blurEnabled = prefs.getBoolean("blur_enabled", true)',
+    'blurEnabled = prefs.getBoolean("blur_enabled", false)')
+sub("app/src/main/java/" + new_path + "/ui/theme/Backdrop.kt",
+    "var blurEnabled by mutableStateOf(true)",
+    "var blurEnabled by mutableStateOf(false)")
+vm = "app/src/main/java/" + new_path + "/ui/page/theme/ThemeViewModel.kt"
+sub(vm, "    val blurEnabled: Boolean = true,", "    val blurEnabled: Boolean = false,")
+sub(vm, 'blurEnabled = settingsRepo.getBoolean("blur_enabled", true)',
+    'blurEnabled = settingsRepo.getBoolean("blur_enabled", false)')
+print("[+] 模糊效果默认关闭（MainActivity / Backdrop / ThemeState / ThemeViewModel 四处同步）")
+
 # ------------------------------------------------------------------- 7. 校验
 left = [p for p, t in text_files() if old_pkg in t or old_path in t]
 if left:
@@ -788,6 +826,11 @@ assert "userScrollEnabled = false" in ms
 hm = read("app/src/main/java/" + new_path + "/ui/page/home/HomeMiuix.kt")
 assert "BottomBarDestination.AModule" not in hm and "onApmClick = { }" not in hm
 assert "availablePages.indexOf(BottomBarDestination.SuperUser)" in hm
+assert "suCount = uiState.suCount" in hm and "apmCount = uiState.apmCount" not in hm
+hsc = read("app/src/main/java/" + new_path + "/ui/page/home/HomeStatsCardMiuix.kt")
+assert "text = stringResource(R.string.su_title)" in hsc and "text = stringResource(R.string.apm)" not in hsc
+assert "suCount: Int" in hsc and "text = suCount.toString()" in hsc
+assert "apmCount" not in hsc
 assert not [p for p, t in text_files() if "BottomBarDestination.AModule" in t]
 assert "pagerState.scrollToPage(targetIndex)" in ms
 assert "MutatePriority" not in ms and "EaseInOut" not in ms and "isNavigating" not in ms
@@ -796,6 +839,14 @@ ng = read("app/src/main/java/" + new_path + "/ui/navigation/NavGraph.kt")
 assert "enterTransition" not in ng and "slideInHorizontally" not in ng and "fadeOut" not in ng
 assert "NavHost(" in ng
 assert '    "downloadKpimg",\n' not in read("app/build.gradle.kts")
+assert 'blurEnabled = prefs.getBoolean("blur_enabled", false)' in read("app/src/main/java/" + new_path + "/ui/MainActivity.kt")
+assert "var blurEnabled by mutableStateOf(false)" in read("app/src/main/java/" + new_path + "/ui/theme/Backdrop.kt")
+tvm = read("app/src/main/java/" + new_path + "/ui/page/theme/ThemeViewModel.kt")
+assert "val blurEnabled: Boolean = false" in tvm
+assert 'blurEnabled = settingsRepo.getBoolean("blur_enabled", false)' in tvm
+assert 'settingsRepo.setBoolean("blur_enabled", enabled)' in tvm
+# 全仓库不允许再有任何以 true 为缺省值的 blur_enabled 读取
+assert not [p for p, t in text_files() if 'getBoolean("blur_enabled", true)' in t]
 print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / kpimg 信任表待改写")
 PY
 
