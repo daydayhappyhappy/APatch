@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# APatch 云编译脚本，只做三件事：
+# APatch 云编译脚本，只做四件事：
 #   1. 包名 me.bmax.apatch -> com.mi.apatch
 #      （namespace + applicationId + Java/AIDL 目录 + Manifest + proguard +
 #       JNI FindClass 斜杠路径 + Rust DEFAULT_PACKAGE 全量同步）
@@ -9,6 +9,13 @@
 #   3. 只编译 KernelPatch 最新版（0.14.0），去掉旧版兼容：
 #      downloadCompatKpatch（0.10.7 kpatch）、util_functions.sh 写死的
 #      0.10.4/164、libkpatch.so 及 su 回退链
+#   4. 只隐藏设置页三个入口（语言 / 发送日志 / 卸载），检查更新默认关闭
+#      其余页面与底层逻辑一律不动，多语言资源全保留
+#   5. 让内核认这个改了包名的管理器：直接拉 KernelPatch release 里现成的
+#      kpimg-android 二进制（无需编译源码），对其硬编码的 trusted_managers[]
+#      做 96 字节替换：包名 -> com.mi.apatch，证书摘要 -> 本轮生成的 keystore
+#      的 X.509 DER SHA-256。密钥现场生成、无需任何 Secret；APK 与 kpimg 用
+#      同一把钥匙即自洽（代价：每轮编译都要重新修补刷入 boot，且不能覆盖安装）。
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
@@ -16,6 +23,7 @@
 #   FIXED_VERSION_NAME  固定版本名，默认 7758258
 #   REQUIRE_KP_VERSION  期望的内核补丁版本，默认 0.14.0
 #   SKIP_BUILD=1        只改写源码不执行 Gradle（本地验证用）
+#   SKIP_KPIMG_PATCH=1  跳过 kpimg 拉取与字节替换（无网络时本地验证用）
 # =============================================================================
 set -euo pipefail
 
@@ -27,9 +35,10 @@ export FIXED_VERSION_NAME="${FIXED_VERSION_NAME:-7758258}"
 export REQUIRE_KP_VERSION="${REQUIRE_KP_VERSION:-0.14.0}"
 export SKIP_BUILD="${SKIP_BUILD:-0}"
 
-cd "$ROOT"
 # 脚本位于仓库内时，全量文本扫描必须跳过自身，否则会覆盖正在执行的脚本文件
+# 必须在 cd 之前按原工作目录解析，避免相对路径失效
 export SELF_SCRIPT="$(realpath "$0")"
+cd "$ROOT"
 echo "[*] 源码: $ROOT"
 echo "[*] 包名: $NEW_PKG | 固定版本名: $FIXED_VERSION_NAME | KernelPatch: $REQUIRE_KP_VERSION（仅最新 / 无旧版兼容）"
 
@@ -154,6 +163,8 @@ if remove_legacy:
         '    project = project\n'
         ')\n\n', '')
     sub("app/build.gradle.kts", '    "downloadCompatKpatch",\n', '')
+    # kpimg 由本脚本拉取并打过信任表补丁，不能让 Gradle 再下载官方版覆盖
+    sub("app/build.gradle.kts", '    "downloadKpimg",\n', '')
 
     # 5.2 util_functions.sh 里写死的 0.10.4 / 164 直接删掉
     #     这两个 shell 变量在本文件及所有 boot_*.sh 中均未被使用，是 Magisk
@@ -271,7 +282,59 @@ fun createRootShell(globalMnt: Boolean = false, requireRoot: Boolean = false): S
     if p.exists(): p.unlink()
     print("[+] 已移除旧版兼容：0.10.7 compat kpatch / 0.10.4 写死值 / libkpatch su 回退链")
 
-# ------------------------------------------------------------------- 6. 校验
+# ------------------------------------------- 6. 隐藏设置页入口 & 检查更新默认关闭
+#      只动设置页三个入口的显示，其余页面与底层逻辑一律不动
+UI = "app/src/main/java/" + new_path + "/"
+f = {
+    "settings_apatch": UI + "ui/page/settings/SettingsAPatch.kt",
+    "settings_miuix":  UI + "ui/page/settings/SettingsMiuix.kt",
+    "viewmodel":       UI + "ui/page/settings/SettingsViewModel.kt",
+}
+for k, pth in f.items():
+    if not rp(pth).exists():
+        sys.exit(f"[!] 缺少 {pth}，无法隐藏设置页入口")
+
+def drop_range(pth, begin, end, label):
+    """按注释标记整块隐藏 [begin, end)，匹配不到立即报错"""
+    t = read(pth)
+    i = t.find(begin)
+    j = t.find(end, i + len(begin)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        sys.exit(f"[!] {pth}: {label} 定位失败，源码结构可能已变化")
+    write(pth, t[:i] + t[j:])
+
+# 6.1 隐藏「语言」设置入口：多语言资源与 LocaleHelper 全部保留，中文精校版照常生效
+drop_range(f["settings_apatch"], "                // language\n",
+           "                // Theme\n", "APatch 语言入口")
+drop_range(f["settings_miuix"], "                    // language\n",
+           "                    // reset su path\n", "Miuix 语言入口")
+
+# 6.2 隐藏「发送日志」设置入口
+drop_range(f["settings_apatch"], "                // save log\n",
+           "                // clean cache\n", "APatch 日志入口")
+drop_range(f["settings_miuix"], "                    // save log\n",
+           "                    // clean cache\n", "Miuix 日志入口")
+
+# 6.3 隐藏「卸载」设置入口（对话框状态与主页卸载按钮均保留，仅入口不可见）
+drop_range(f["settings_apatch"], "                // uninstall\n",
+           "                // about\n", "APatch 设置页卸载入口")
+drop_range(f["settings_miuix"], "                    // uninstall\n",
+           "                    // about\n", "Miuix 设置页卸载入口")
+
+# 6.4 检查更新默认关闭（用户仍可在设置页手动打开，已存过的偏好不受影响）
+vm = f["viewmodel"]
+t = read(vm)
+old = 'checkUpdate = settingsRepo.getBoolean("check_update", true),'
+if old not in t:
+    sys.exit("[!] SettingsViewModel.kt: 检查更新默认值定位失败")
+write(vm, t.replace(old, 'checkUpdate = settingsRepo.getBoolean("check_update", false),', 1))
+
+for k in ("settings_apatch", "settings_miuix"):
+    if not balanced(read(f[k])):
+        sys.exit(f"[!] {f[k]}: 括号不平衡，停止构建")
+print("[+] 已隐藏设置页 语言 / 发送日志 / 卸载 入口，检查更新默认关闭")
+
+# ------------------------------------------------------------------- 7. 校验
 left = [p for p, t in text_files() if old_pkg in t or old_path in t]
 if left:
     sys.exit("[!] 仍有旧包名残留:\n  " + "\n  ".join(os.path.relpath(p, root) for p in left))
@@ -281,18 +344,84 @@ assert f'return "{fixed_name}"' in read("build.gradle.kts")
 rs = read("apd/build.rs")
 assert f'String::from("{fixed_name}")' in rs and 'args(["describe", "--tags", "--always"])' not in rs
 assert "downloadCompatKpatch" not in read("app/build.gradle.kts")
+assert '    "downloadKpimg",\n' not in read("app/build.gradle.kts")
 assert "0.10.4" not in read("app/src/main/assets/util_functions.sh")
 assert "libkpatch.so" not in read("app/src/main/java/" + new_path + "/util/APatchCli.kt")
 assert "libkpatch.so" not in read("app/src/main/java/" + new_path + "/ui/page/patch/utils/PatchEngine.kt")
-print(f"[✓] 改写完成：{new_pkg} / {fixed_name} / KP {kp_ver} / 无旧版兼容")
+for k in ("settings_apatch", "settings_miuix"):
+    t = read(f[k])
+    assert "settings_app_language" not in t, k
+    assert "SettingDialogType.SEND_LOG" not in t, k
+    assert "R.string.mode_uninstall_method_all_summary" not in t, k
+assert 'settingsRepo.getBoolean("check_update", false)' in read(f["viewmodel"])
+# 其余页面必须原样保留（确认没有误剔除）
+assert "APApplication.uninstallApatch()" in read("app/src/main/java/" + new_path + "/ui/page/home/HomeAPatch.kt")
+assert "R.string.save_log" in read("app/src/main/java/" + new_path + "/ui/page/terminal/TerminalAPatch.kt")
+print(f"[✓] 改写完成：{new_pkg} / {fixed_name} / KP {kp_ver} / 无旧版兼容 / 设置页三项已隐藏 / 检查更新默认关闭")
 PY
+
+# ------------------------------------------- 8. 修补 kpimg 的信任管理器表
+# 0.14.0 的 kpimg 是 KernelPatch release 里现成的二进制，不需要从源码编译。
+# 内核 userd.c 里硬编码 trusted_managers[]：
+#   struct { const char package[64]; const uint8_t digest[32]; };   // 每项 96 字节
+#   { "me.bmax.apatch", 官方签名证书 DER 的 SHA-256 }
+# 内核按表内包名在 /data/app 找 APK，在内核态解析 v2 签名块取证书做 SHA-256 比对，
+# 不匹配就不给 trusted_manager_uid，supercall 门禁直接拒绝 —— 这才是丢 root 的原因。
+# 所以这里只做字节替换：包名槽写 com.mi.apatch，摘要槽写自己 keystore 的证书摘要。
+SIGN_DIR="${RUNNER_TEMP:-$ROOT/.ci-signing}"
+mkdir -p "$SIGN_DIR"
+KEYSTORE="$SIGN_DIR/apatch-ci.jks"
+STORE_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+KEY_ALIAS="apatch"
+echo "[*] 生成本轮签名密钥（口令随机，无需任何 Secret / 仓库文件）..."
+keytool -genkeypair -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
+    -keystore "$KEYSTORE" -storepass "$STORE_PASS" -keypass "$STORE_PASS" \
+    -dname "CN=APatch CI, O=APatch, C=CN" >/dev/null 2>&1
+[ -f "$KEYSTORE" ] || { echo "[!] keystore 生成失败" >&2; exit 1; }
+
+if [ "${SKIP_KPIMG_PATCH:-0}" != "1" ]; then
+    KPIMG="$ROOT/app/src/main/assets/kpimg"
+    KP_URL="https://github.com/bmax121/KernelPatch/releases/download/${REQUIRE_KP_VERSION}/kpimg-android"
+    echo "[*] 拉取官方预编译 kpimg：${KP_URL}"
+    curl -fsSL --retry 3 --connect-timeout 20 -o "$KPIMG" "$KP_URL" || {
+        echo "[!] kpimg 下载失败；也可把打过补丁的 kpimg 直接放进仓库并用 SKIP_KPIMG_PATCH=1" >&2
+        exit 1
+    }
+    # 内核比对的是 APK 签名块里 X.509 certificate 的 DER，取其 SHA-256
+    CERT_SHA256="$(keytool -exportcert -rfc -alias "$KEY_ALIAS" -keystore "$KEYSTORE" \
+        -storepass "$STORE_PASS" 2>/dev/null | openssl x509 -outform DER | sha256sum | cut -d' ' -f1)"
+    [ "${#CERT_SHA256}" -eq 64 ] || { echo "[!] 无法从 keystore 计算证书摘要" >&2; exit 1; }
+
+    python3 - "$KPIMG" "$NEW_PKG" "$CERT_SHA256" <<'PY'
+import sys
+p, pkg, hexd = sys.argv[1], sys.argv[2], sys.argv[3]
+d = bytearray(open(p, "rb").read())
+OFFICIAL = bytes.fromhex(
+    "d71dadc0ca07bdf594383bfb2a445134a07339f12a27044a1b326981acf5f319")
+hits = [i for i in range(len(d)) if d.startswith(b"me.bmax.apatch", i)]
+if len(hits) != 1:
+    sys.exit(f"[!] kpimg 中 me.bmax.apatch 出现 {len(hits)} 次（期望 1 次），布局可能已变化")
+off = hits[0]
+if bytes(d[off + 64: off + 96]) != OFFICIAL:
+    sys.exit("[!] 包名后 64 字节处不是官方证书摘要，kpimg 信任表布局与预期不符，停止构建")
+name = pkg.encode()
+if len(name) > 63:
+    sys.exit("[!] 包名过长，package[64] 放不下")
+entry = name + b"\0" * (64 - len(name)) + bytes.fromhex(hexd)
+assert len(entry) == 96
+d[off:off + 96] = entry
+open(p, "wb").write(d)
+print(f"[+] kpimg 信任表已改写：{pkg} / 证书摘要 {hexd[:16]}…（共 96 字节）")
+PY
+    touch "$KPIMG"
+fi
 
 if [ "$SKIP_BUILD" = "1" ]; then
     echo "[*] SKIP_BUILD=1，跳过 Gradle 编译"
     exit 0
 fi
 
-# ------------------------------------------------------- 7. Gradle 环境 & 编译
+# ------------------------------------------------------- 9. Gradle 环境 & 编译
 python3 - <<'PY'
 import pathlib, os
 p = pathlib.Path(os.environ["ROOT"], "gradle.properties")
@@ -310,23 +439,18 @@ echo "[*] 只编译正式版（Release）..."
 chmod +x gradlew
 ./gradlew clean assembleRelease
 
-# ----------------------------------------------- 8. 每次自动生成签名密钥并签名
-# 无需任何 Secret：用 keytool 现场生成一次性 keystore，只签 v2（复用仓库自带脚本）
+# ----------------------------------------------- 10. 用第 8 段生成的同一密钥签名
+# 必须与写进 kpimg 的证书摘要来自同一把钥匙，否则内核不认这个管理器。
+# 只签 v2（复用仓库自带脚本），内核要求恰好一个有效 v2 块，拒绝 v1/v3/v3.1。
 : "${ANDROID_HOME:?需要 ANDROID_HOME（CI 里 setup-android 会自动设置）}"
-SIGN_DIR="${RUNNER_TEMP:-$ROOT/.ci-signing}"
-mkdir -p "$SIGN_DIR"
-STORE_PASS="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
-export KEYSTORE_FILE="$SIGN_DIR/apatch-ci.jks"
+export KEYSTORE_FILE="$KEYSTORE"
 export KEY_STORE_PASSWORD="$STORE_PASS"
-export KEY_ALIAS="apatch"
+export KEY_ALIAS="$KEY_ALIAS"
 export KEY_PASSWORD="$STORE_PASS"
 export BUILD_TOOLS_VERSION="$(ls "$ANDROID_HOME/build-tools" 2>/dev/null | tail -n 1)"
 [ -n "$BUILD_TOOLS_VERSION" ] || { echo "[!] 未找到 build-tools，无法签名" >&2; exit 1; }
 
-echo "[*] 生成临时签名密钥并签名（每次不同，无需配置 Secret）..."
-keytool -genkeypair -alias "$KEY_ALIAS" -keyalg RSA -keysize 2048 -validity 10000 \
-    -keystore "$KEYSTORE_FILE" -storepass "$STORE_PASS" -keypass "$STORE_PASS" \
-    -dname "CN=APatch CI, O=APatch, C=CN" >/dev/null 2>&1
+echo "[*] 用本轮生成的密钥签名（v2-only）..."
 SIGNED="$(bash .github/scripts/sign_v2_only.sh app/build/outputs/apk/release | tail -n 1)"
 if [ -z "$SIGNED" ] || [ ! -f "$SIGNED" ]; then
     echo "[!] 签名失败" >&2; exit 1
