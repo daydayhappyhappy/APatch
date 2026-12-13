@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# APatch 云编译脚本，只做以下九件事：
+# APatch 云编译脚本，只做以下十二件事：
 #   1. 包名 me.bmax.apatch -> com.mi.apatch
 #      （namespace + applicationId + Java/AIDL 目录 + Manifest + proguard +
 #       JNI FindClass 斜杠路径 + Rust DEFAULT_PACKAGE 全量同步）
@@ -20,7 +20,8 @@
 #      证书摘要 -> 本轮生成的 keystore 的 X.509 DER SHA-256。密钥现场生成、
 #      无需任何 Secret/仓库文件；APK 与 kpimg 用同一把钥匙即自洽。
 #      代价：每轮编译都要重新修补并刷入 boot，且不能覆盖安装旧包。
-#   6. 设置页精简：语言选项隐藏，发送日志与卸载入口连同相关对话框一并剔除
+#   6. 设置页精简：语言选项保留但只列 English / 简体中文（见第 12 条），
+#      发送日志与卸载入口连同相关对话框一并剔除
 #      （主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
 #   7. 导航栏精简：系统模块（APM）入口剔除，Miuix 主界面卡片点击改跳超级用户页，
 #      标题同步改成"超级用户"、数量改取 suCount（不再显示"系统模块"+APM 数量）；
@@ -29,6 +30,16 @@
 #      去掉滑屏滚动动画与 NavHost 转场动画，userScrollEnabled 保持 false
 #   9. 模糊效果默认关闭：MainActivity 启动读取 / Backdrop 全局初始值 /
 #      ThemeState / ThemeViewModel 四处同步为 false（开关保留，可手动打开）
+#  10. 主页图标改用设备图标：底栏 Home 项的选中/未选中图标同步换成设备图标，
+#      默认取主页"设备信息"行在用的 Icons.Rounded.PhoneAndroid（编译必过）；
+#      HOME_ICON 可改成 Icons.Rounded.Devices 等 material-icons-extended 图标
+#  11. 底栏顺序固定为 主页 - 超级用户 - 内核模块 - 设置：
+#      BottomBarDestination 枚举整体重排（三套导航栏 + pager 共用这份顺序，
+#      无硬编码页索引，改枚举即全量生效）
+#  12. 语言仅留原版英文和简体中文：设置页语言下拉恢复并裁成
+#      跟随系统 / English / 简体中文（default / en / zh-CN）三项，
+#      删掉其余 42 个 values-* 翻译目录，只保留 values（英文）、values-night、
+#      values-zh-rCN；localeConfig 显式声明 en 与 zh-CN，关闭 AGP 自动生成
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
@@ -36,6 +47,7 @@
 #   FIXED_VERSION_NAME  固定版本名，默认 1.0
 #   FIXED_VERSION_CODE  固定版本码，默认 7758258
 #   REQUIRE_KP_VERSION  期望的内核补丁版本，默认 0.14.0
+#   HOME_ICON           主页底栏图标，默认 Icons.Rounded.PhoneAndroid
 # =============================================================================
 set -euo pipefail
 
@@ -46,6 +58,7 @@ export NEW_PKG="${NEW_PKG:-com.mi.apatch}"
 export FIXED_VERSION_NAME="${FIXED_VERSION_NAME:-1.0}"
 export FIXED_VERSION_CODE="${FIXED_VERSION_CODE:-7758258}"
 export REQUIRE_KP_VERSION="${REQUIRE_KP_VERSION:-0.14.0}"
+export HOME_ICON="${HOME_ICON:-Icons.Rounded.PhoneAndroid}"
 
 # 脚本位于仓库内时，全量文本扫描必须跳过自身，否则会覆盖正在执行的脚本文件
 # 必须在 cd 之前按原工作目录解析，避免相对路径失效
@@ -63,6 +76,11 @@ new_pkg = os.environ["NEW_PKG"]
 fixed_name = os.environ["FIXED_VERSION_NAME"]
 fixed_code = os.environ["FIXED_VERSION_CODE"]
 require_kp = os.environ["REQUIRE_KP_VERSION"]
+home_icon = os.environ["HOME_ICON"]
+if not re.fullmatch(r"Icons\.[A-Za-z]+\.[A-Za-z]+", home_icon):
+    sys.exit("[!] HOME_ICON 必须是 Icons.<风格>.<图标名>，例如 Icons.Rounded.PhoneAndroid")
+home_icon_import = "import androidx.compose.material.icons.%s.%s\n" % (
+    home_icon.split(".")[1].lower(), home_icon.split(".")[2])
 old_pkg, old_path = "me.bmax.apatch", "me/bmax/apatch"
 new_path = new_pkg.replace(".", "/")
 
@@ -389,7 +407,8 @@ print("[+] 检查更新默认关闭（SettingsViewModel / Home.kt 启动检查�
 
 # ------------------------------------------------------- 6.5 设置页精简
 #      两套 UI（APatch / Miuix）都要处理，否则另一种主题下入口还在。
-#      语言：只隐藏选项，SettingsViewModel.updateLanguage 等逻辑保留（无引用不影响编译）；
+#      语言下拉保留（6.9 段把候选项裁成英文/简体中文），相关 import 与
+#      SettingsViewModel.updateLanguage 逻辑原样不动；
 #      发送日志 / 卸载：入口 + 对话框 + 枚举项 + when 分支整条链一起删。
 def drop(t, old, label):
     if old not in t:
@@ -422,20 +441,6 @@ t = drop(t, """    var showUninstallDialog by remember { mutableStateOf(false) }
     }
 
 """, "SettingsAPatch.kt: 卸载状态/弹窗")
-t = drop(t, """                // language
-                val languagesValues = stringArrayResource(R.array.languages_values)
-                DropdownItemAPatch(
-                    title = stringResource(R.string.settings_app_language),
-                    summary = stringResource(R.string.settings_app_language_summary),
-                    items = stringArrayResource(R.array.languages).toList(),
-                    selectedIndex = uiState.currentLanguageIndex,
-                    icon = Icons.Filled.Translate,
-                    onSelectedIndexChange = { index ->
-                        val tag = if (index == 0) "" else languagesValues[index]
-                        viewModel.updateLanguage(context, tag, index)
-                    }
-                )
-""", "SettingsAPatch.kt: 语言选项")
 t = drop(t, """                // save log
                 ActionItem(
                     title = stringResource(R.string.send_log),
@@ -460,14 +465,11 @@ t = drop_re(t, r'\n@Composable\nprivate fun UninstallDialogAPatch\(.*\Z',
             "SettingsAPatch.kt: 卸载对话框函数")
 t = drop_imports(t, [
     "import androidx.compose.material.icons.filled.BugReport\n",
-    "import androidx.compose.material.icons.filled.Translate\n",
     "import androidx.compose.material.icons.rounded.DeleteForever\n",
-    "import androidx.compose.ui.res.stringArrayResource\n",
     "import androidx.compose.runtime.saveable.rememberSaveable\n",
     "import androidx.compose.runtime.mutableStateOf\n",
     f"import {new_pkg}.ui.component.UninstallType\n",
     f"import {new_pkg}.ui.page.patch.PatchMode\n",
-    f"import {new_pkg}.ui.component.settingsitem.DropdownItemAPatch\n",
 ])
 write(f, t)
 
@@ -482,21 +484,6 @@ t = drop(t, """    val showUninstallDialog = remember { mutableStateOf(false) }
     )
 
 """, "SettingsMiuix.kt: 卸载状态/弹窗")
-t = drop(t, """                    // language
-                    val languagesValues = stringArrayResource(R.array.languages_values)
-                    DropdownItem(
-                        title = stringResource(R.string.settings_app_language),
-                        summary = stringResource(R.string.settings_app_language_summary),
-                        items = stringArrayResource(R.array.languages).toList(),
-                        selectedIndex = uiState.currentLanguageIndex,
-                        icon = Icons.Filled.Translate,
-                        onSelectedIndexChange = { index ->
-                            val tag = if (index == 0) "" else languagesValues[index]
-                            viewModel.updateLanguage(context, tag, index)
-                        }
-                    )
-
-""", "SettingsMiuix.kt: 语言选项")
 t = drop(t, """                    // save log
                     ArrowItem(
                         title = stringResource(R.string.send_log),
@@ -517,13 +504,10 @@ t = drop(t, """                    // uninstall
 """, "SettingsMiuix.kt: 卸载入口")
 t = drop_imports(t, [
     "import androidx.compose.material.icons.filled.BugReport\n",
-    "import androidx.compose.material.icons.filled.Translate\n",
     "import androidx.compose.material.icons.rounded.DeleteForever\n",
-    "import androidx.compose.ui.res.stringArrayResource\n",
     "import androidx.compose.runtime.mutableStateOf\n",
     "import androidx.compose.runtime.remember\n",
     f"import {new_pkg}.ui.component.miuix.UninstallDialog\n",
-    f"import {new_pkg}.ui.component.settingsitem.DropdownItemMiuix as DropdownItem\n",
 ])
 write(f, t)
 
@@ -552,7 +536,7 @@ t = drop_re(read(f),
     r'@Composable\nfun LogDialogMiuix\(.*?(?=@Composable\nfun ResetSUPathDialogMiuix\()',
     "SettingsDialogsMiuix.kt: LogDialogMiuix")
 write(f, t)
-print("[+] 设置页精简：语言选项隐藏 / 发送日志与卸载整条链剔除（两套 UI）")
+print("[+] 设置页精简：语言下拉保留（候选项见 6.9 段裁剪）/ 发送日志与卸载整条链剔除（两套 UI）")
 
 def sub_text(t, old, new, label):
     if old not in t:
@@ -561,8 +545,10 @@ def sub_text(t, old, new, label):
 
 # ------------------------------------------------------- 6.6 导航栏精简
 #      BottomBarDestination 是三套导航栏（Miuix 底栏/侧栏 + APatch Dock）共用的
-#      数据源，删枚举项即可一处生效。KModule 图标换成主题页"界面风格"选项用的
-#      Icons.Rounded.Dashboard（ThemeScreenAPatch/Miuix 的 settings_ui_mode 项）。
+#      数据源，删枚举项、改图标、重排顺序均可一处生效（三套栏与 pager 都按
+#      entries 顺序取页，when 分支按枚举名分发，无硬编码页索引）。
+#      KModule 图标换成主题页"界面风格"选项用的 Icons.Rounded.Dashboard
+#      （ThemeScreenAPatch/Miuix 的 settings_ui_mode 项）；Home 图标换成设备图标。
 bb = "app/src/main/java/" + new_path + "/ui/component/bottombar/BottomBar.kt"
 t = read(bb)
 t = drop(t, """    AModule(
@@ -588,15 +574,45 @@ t = sub_text(t, """    KModule(
         false
     ),
 """, "BottomBar.kt: KModule 图标")
+# ---- Home 图标改用设备图标（选中/未选中同步，HOME_ICON 可覆盖） ----
+t = sub_text(t, """    Home(
+        R.string.home,
+        Icons.Filled.Home,
+        Icons.Outlined.Home,
+        false,
+        false
+    ),
+""", f"""    Home(
+        R.string.home,
+        {home_icon},
+        {home_icon},
+        false,
+        false
+    ),
+""", "BottomBar.kt: Home 图标")
 t = drop_imports(t, [
     "import androidx.compose.material.icons.filled.Build\n",
     "import androidx.compose.material.icons.outlined.Build\n",
     "import androidx.compose.material.icons.filled.Extension\n",
     "import androidx.compose.material.icons.outlined.Extension\n",
+    "import androidx.compose.material.icons.filled.Home\n",
+    "import androidx.compose.material.icons.outlined.Home\n",
 ])
-if "import androidx.compose.material.icons.rounded.Dashboard\n" not in t:
-    t = t.replace("import androidx.compose.material.icons.Icons\n",
-                  "import androidx.compose.material.icons.Icons\nimport androidx.compose.material.icons.rounded.Dashboard\n", 1)
+for imp in ["import androidx.compose.material.icons.rounded.Dashboard\n", home_icon_import]:
+    if imp not in t:
+        t = t.replace("import androidx.compose.material.icons.Icons\n",
+                      "import androidx.compose.material.icons.Icons\n" + imp, 1)
+
+# ---- 底栏顺序：主页 -> 超级用户 -> 内核模块 -> 设置 ----
+#      上游是 Home, KModule, SuperUser, AModule, Settings；AModule 删掉后
+#      把相邻的 KModule / SuperUser 两块互换即可，其余块原样保留。
+k_block = re.search(r'    KModule\(\n.*?\n    \),\n', t, re.S)
+s_block = re.search(r'    SuperUser\(\n.*?\n    \),\n', t, re.S)
+if not (k_block and s_block):
+    sys.exit("[!] BottomBar.kt: KModule / SuperUser 枚举项定位失败")
+t = sub_text(t, k_block.group(0) + s_block.group(0),
+             s_block.group(0) + k_block.group(0),
+             "BottomBar.kt: 底栏顺序重排")
 write(bb, t)
 
 # ---- MainScreen.kt：pager 滑动开关与 AModule -> APModuleScreen 分支 ----
@@ -648,7 +664,7 @@ t = sub_text(t, "                            text = apmCount.toString(),\n",
              "                            text = suCount.toString(),\n",
              "HomeStatsCardMiuix.kt: 卡片数量改 suCount")
 write(hsc, t)
-print("[+] 导航栏精简：系统模块剔除 / 卡片入口与标题、数量同步改超级用户 / 内核模块改用界面风格图标 Dashboard")
+print(f"[+] 导航栏：系统模块剔除 / 卡片入口与标题、数量同步改超级用户 / KPM 用 Dashboard / 主页用设备图标 {home_icon} / 顺序 主页-超级用户-内核模块-设置")
 
 # --------------------------------------------------- 6.7 页面切换改为直接跳转
 #     上游 MainPagerState.animateToPage 用 pagerState.scroll + animate 平滑滚动，
@@ -775,6 +791,69 @@ sub(vm, 'blurEnabled = settingsRepo.getBoolean("blur_enabled", true)',
     'blurEnabled = settingsRepo.getBoolean("blur_enabled", false)')
 print("[+] 模糊效果默认关闭（MainActivity / Backdrop / ThemeState / ThemeViewModel 四处同步）")
 
+# --------------------------------------------------- 6.9 语言仅留原版英文和简体中文
+#     values/ 是默认英文，values-zh-rCN 是简体中文，其余 values-* 都是翻译包
+#     （README 明确说翻译由 LLM 管理）。四处同步才算"仅留"：
+#       1) arrays.xml 两个数组裁成 3 项，index 0 仍是"跟随系统"：两套设置页都用
+#          if (index == 0) "" else languagesValues[index] 把第 0 项当清空语言覆盖，
+#          删掉它会让选中的语言与写入的 tag 错位；
+#       2) 删掉其余翻译目录，只留 values（英文）/ values-night / values-zh-rCN，
+#          系统语言为其他语言时回落英文；
+#       3) res/xml/locales_config.xml 显式声明 en + zh-CN，关掉 AGP 自动生成，
+#          否则系统设置里的"应用语言"列表与包内语言对不上；
+#       4) Manifest 的 application 用 android:localeConfig 挂上这份配置。
+arr = "app/src/main/res/values/arrays.xml"
+arr_t = read(arr)
+
+def trim_array(t, name, items, label):
+    pat = re.compile(r'(<string-array name="%s">\n).*?(    </string-array>)' % re.escape(name), re.S)
+    m = pat.search(t)
+    if not m:
+        sys.exit(f"[!] {label}: 找不到 string-array，源码结构可能已变化")
+    old_items = re.findall(r'<item>(.*?)</item>', m.group(0))
+    if len(old_items) != 26:
+        sys.exit(f"[!] {label}: 上游语言项数为 {len(old_items)}（预期 26），请复核后再裁剪")
+    body = "".join(f"        <item>{x}</item>\n" for x in items)
+    return pat.sub(lambda _: m.group(1) + body + m.group(2), t, count=1)
+
+arr_t = trim_array(arr_t, "languages",
+                   ["@string/system_default", "English", "简体中文"],
+                   "arrays.xml: languages")
+arr_t = trim_array(arr_t, "languages_values",
+                   ["default", "en", "zh-CN"],
+                   "arrays.xml: languages_values")
+write(arr, arr_t)
+
+res_dir = rp("app/src/main/res")
+keep_res = {"values", "values-night", "values-zh-rCN"}
+removed = []
+for d in sorted(res_dir.iterdir()):
+    if d.is_dir() and d.name.startswith("values") and d.name not in keep_res:
+        files = {f.name for f in d.iterdir()}
+        if files != {"strings.xml"}:
+            sys.exit(f"[!] {d.name}: 不只有 strings.xml（{sorted(files)}），拒绝删除")
+        shutil.rmtree(d)
+        removed.append(d.name)
+if not removed:
+    sys.exit("[!] 没有找到待删除的翻译目录，源码结构可能已变化")
+
+sub("app/build.gradle.kts",
+    "    androidResources {\n        generateLocaleConfig = true\n    }",
+    "    androidResources {\n"
+    "        // locales_config.xml provided explicitly: en + zh-CN only\n"
+    "        generateLocaleConfig = false\n"
+    "    }")
+sub("app/src/main/AndroidManifest.xml",
+    '        android:label="APatch"\n',
+    '        android:label="APatch"\n        android:localeConfig="@xml/locales_config"\n')
+rp("app/src/main/res/xml/locales_config.xml").write_text(
+    '<?xml version="1.0" encoding="utf-8"?>\n'
+    '<locale-config xmlns:android="http://schemas.android.com/apk/res/android">\n'
+    '    <locale android:name="en"/>\n'
+    '    <locale android:name="zh-CN"/>\n'
+    '</locale-config>\n', encoding="utf-8")
+print(f"[+] 语言仅留英文 / 简体中文：下拉 3 项（跟随系统 / English / 简体中文），移除 {len(removed)} 个翻译目录，localeConfig = en + zh-CN")
+
 # ------------------------------------------------------------------- 7. 校验
 left = [p for p, t in text_files() if old_pkg in t or old_path in t]
 if left:
@@ -810,8 +889,12 @@ assert "val checkUpdate: Boolean = false" in read("app/src/main/java/" + new_pat
 assert not [p for p, t in text_files() if 'getBoolean("check_update", true)' in t or 'getBoolean(key, true)' in t]
 for f in ["SettingsAPatch.kt", "SettingsMiuix.kt"]:
     t = read("app/src/main/java/" + new_path + "/ui/page/settings/" + f)
-    for token in ["settings_app_language", "R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
+    for token in ["R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
         assert token not in t, f"{f}: 仍残留 {token}"
+    # 语言下拉保留，且相关 import / ViewModel 调用链完整
+    for token in ["R.array.languages", "R.array.languages_values", "Icons.Filled.Translate",
+                  "stringArrayResource", "viewModel.updateLanguage"]:
+        assert token in t, f"{f}: 语言下拉被误删，缺少 {token}"
 assert "SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsUiState.kt")
 assert "SettingDialogType.SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsDialogs.kt")
 # 主界面卸载入口不受影响，别误删
@@ -847,7 +930,30 @@ assert 'blurEnabled = settingsRepo.getBoolean("blur_enabled", false)' in tvm
 assert 'settingsRepo.setBoolean("blur_enabled", enabled)' in tvm
 # 全仓库不允许再有任何以 true 为缺省值的 blur_enabled 读取
 assert not [p for p, t in text_files() if 'getBoolean("blur_enabled", true)' in t]
-print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / kpimg 信任表待改写")
+# 主页设备图标 + 底栏顺序（bb 为改写后的 BottomBar.kt）
+assert "Icons.Filled.Home" not in bb and "Icons.Outlined.Home" not in bb
+assert bb.count(home_icon) >= 2 and home_icon_import in bb
+body = re.search(r'enum class BottomBarDestination\(.*?\{\n(.*?)\n\}', bb, re.S).group(1)
+assert re.findall(r'^    (\w+)\($', body, re.M) == ["Home", "SuperUser", "KModule", "Settings"]
+# 界面风格保持上游默认（不改 Miuix 默认值），主题页开关仍可切换
+um = read("app/src/main/java/" + new_path + "/ui/UiMode.kt")
+assert "else -> APatch" in um and "staticCompositionLocalOf { UiMode.APatch }" in um
+assert "val uiMode: String = UiMode.APatch.value" in tvm
+assert 'settingsRepo.setString("ui_mode", mode)' in tvm
+# 语言仅留英文 / 简体中文：候选项、资源目录、localeConfig 三处同步
+import xml.etree.ElementTree as ET
+ar = ET.fromstring(read("app/src/main/res/values/arrays.xml"))
+arrays = {e.get("name"): [i.text for i in e] for e in ar}
+assert arrays["languages"] == ["@string/system_default", "English", "简体中文"]
+assert arrays["languages_values"] == ["default", "en", "zh-CN"]
+res_dirs = {d.name for d in rp("app/src/main/res").iterdir()
+            if d.is_dir() and d.name.startswith("values")}
+assert res_dirs == {"values", "values-night", "values-zh-rCN"}, res_dirs
+assert "generateLocaleConfig = false" in read("app/build.gradle.kts")
+assert 'android:localeConfig="@xml/locales_config"' in read("app/src/main/AndroidManifest.xml")
+lc = read("app/src/main/res/xml/locales_config.xml")
+assert 'android:name="en"' in lc and 'android:name="zh-CN"' in lc
+print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / 主页设备图标 / 底栏 主页-超级用户-内核模块-设置 / 语言仅留英文与简体中文 / kpimg 信任表待改写")
 PY
 
 # ------------------------------------------- 8. 修补 kpimg 的信任管理器表
