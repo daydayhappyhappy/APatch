@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# APatch 云编译脚本，只做以下七件事：
+# APatch 云编译脚本，只做以下八件事：
 #   1. 包名 me.bmax.apatch -> com.mi.apatch
 #      （namespace + applicationId + Java/AIDL 目录 + Manifest + proguard +
 #       JNI FindClass 斜杠路径 + Rust DEFAULT_PACKAGE 全量同步）
@@ -20,8 +20,10 @@
 #      代价：每轮编译都要重新修补并刷入 boot，且不能覆盖安装旧包。
 #   6. 设置页精简：语言选项隐藏，发送日志与卸载入口连同相关对话框一并剔除
 #      （主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
-#   7. 导航栏精简：系统模块（APM）入口剔除；内核模块图标改用主题页
-#      "界面风格"选项的 Icons.Rounded.Dashboard
+#   7. 导航栏精简：系统模块（APM）入口剔除，主界面卡片点击改跳超级用户页；
+#      内核模块图标改用主题页"界面风格"选项的 Icons.Rounded.Dashboard
+#   8. 页面切换全部直接跳转：pager 用 scrollToPage 瞬时切页（不再滚过中间页）、
+#      去掉滑屏滚动动画与 NavHost 转场动画，userScrollEnabled 保持 false
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
@@ -595,17 +597,129 @@ t = drop(t, """                        BottomBarDestination.AModule -> APModuleS
 t = drop_imports(t, [f"import {new_pkg}.ui.page.apm.APModuleScreen\n"])
 write(ms, t)
 
-# ---- HomeMiuix.kt：主界面卡片的系统模块点击不再跳转（卡片本身保留） ----
+# ---- HomeMiuix.kt：主界面卡片的系统模块点击改跳超级用户页（卡片本身保留） ----
+#     SuperUser 有 kPatchRequired = true，kpatch 未就绪时 availablePages 里没有它，
+#     indexOf 返回 -1 自动跳过，与 onKpmClick 的保护逻辑一致。
 hm = "app/src/main/java/" + new_path + "/ui/page/home/HomeMiuix.kt"
 t = read(hm)
 t = sub_text(t, """                        onApmClick = {
                             val index = availablePages.indexOf(BottomBarDestination.AModule)
                             if (index != -1) navigator.switchToTab(index)
                         },
-""", """                        onApmClick = { },
+""", """                        onApmClick = {
+                            val index = availablePages.indexOf(BottomBarDestination.SuperUser)
+                            if (index != -1) navigator.switchToTab(index)
+                        },
 """, "HomeMiuix.kt: onApmClick 跳转")
 write(hm, t)
-print("[+] 导航栏精简：系统模块剔除 / 内核模块改用界面风格图标 Dashboard")
+print("[+] 导航栏精简：系统模块剔除 / 卡片入口改跳超级用户 / 内核模块改用界面风格图标 Dashboard")
+
+# --------------------------------------------------- 6.7 页面切换改为直接跳转
+#     上游 MainPagerState.animateToPage 用 pagerState.scroll + animate 平滑滚动，
+#     跨页跳转时会滚过中间页（从 Home 到 Settings 必经过 SuperUser），
+#     换成 scrollToPage 瞬时跳转；NavHost 的滑动/淡入淡出转场一并去掉。
+#     userScrollEnabled 已在 6.6 段设为 false，禁止手势滑屏切页。
+ms = "app/src/main/java/" + new_path + "/ui/MainScreen.kt"
+t = read(ms)
+t = sub_text(t, """    var isNavigating by mutableStateOf(false)
+        private set
+
+    private var navJob: Job? = null
+
+""", "", "MainScreen.kt: isNavigating / navJob 字段")
+t = sub_text(t, """    fun animateToPage(targetIndex: Int) {
+        if (targetIndex == selectedPage) return
+
+        navJob?.cancel()
+
+        selectedPage = targetIndex
+        isNavigating = true
+
+        navJob = coroutineScope.launch {
+            val myJob = coroutineContext.job
+            try {
+                pagerState.scroll(MutatePriority.UserInput) {
+                    val distance = abs(targetIndex - pagerState.currentPage).coerceAtLeast(2)
+                    val duration = 100 * distance + 100
+                    val layoutInfo = pagerState.layoutInfo
+                    val pageSize = layoutInfo.pageSize + layoutInfo.pageSpacing
+                    val currentDistanceInPages =
+                        targetIndex - pagerState.currentPage - pagerState.currentPageOffsetFraction
+                    val scrollPixels = currentDistanceInPages * pageSize
+
+                    var previousValue = 0f
+                    animate(
+                        initialValue = 0f,
+                        targetValue = scrollPixels,
+                        animationSpec = tween(easing = EaseInOut, durationMillis = duration),
+                    ) { currentValue, _ ->
+                        previousValue += scrollBy(currentValue - previousValue)
+                    }
+                }
+
+                if (pagerState.currentPage != targetIndex) {
+                    pagerState.scrollToPage(targetIndex)
+                }
+            } finally {
+                if (navJob == myJob) {
+                    isNavigating = false
+                    if (pagerState.currentPage != targetIndex) {
+                        selectedPage = pagerState.currentPage
+                    }
+                }
+            }
+        }
+    }
+
+    fun syncPage() {
+        if (!isNavigating && selectedPage != pagerState.currentPage) {
+            selectedPage = pagerState.currentPage
+        }
+    }
+""", """    fun animateToPage(targetIndex: Int) {
+        if (targetIndex == selectedPage) return
+        selectedPage = targetIndex
+        coroutineScope.launch {
+            pagerState.scrollToPage(targetIndex)
+        }
+    }
+
+    fun syncPage() {
+        if (selectedPage != pagerState.currentPage) {
+            selectedPage = pagerState.currentPage
+        }
+    }
+""", "MainScreen.kt: animateToPage / syncPage")
+t = drop_imports(t, [
+    "import androidx.compose.animation.core.EaseInOut\n",
+    "import androidx.compose.animation.core.animate\n",
+    "import androidx.compose.animation.core.tween\n",
+    "import androidx.compose.foundation.MutatePriority\n",
+    "import kotlin.math.abs\n",
+    "import kotlinx.coroutines.Job\n",
+    "import kotlinx.coroutines.job\n",
+])
+write(ms, t)
+
+# ---- NavGraph.kt：去掉 NavHost 六个转场动画，页面进出直接切换 ----
+ng = "app/src/main/java/" + new_path + "/ui/navigation/NavGraph.kt"
+t = read(ng)
+t, n = re.subn(
+    r'            enterTransition = \{.*?\n            \}\n        \) \{',
+    '        ) {',
+    t, count=1, flags=re.S)
+if n != 1:
+    sys.exit("[!] NavGraph.kt: 未匹配到 NavHost 转场动画块，源码结构可能已变化")
+t = drop_imports(t, [
+    "import androidx.compose.animation.core.FastOutSlowInEasing\n",
+    "import androidx.compose.animation.core.tween\n",
+    "import androidx.compose.animation.fadeIn\n",
+    "import androidx.compose.animation.fadeOut\n",
+    "import androidx.compose.animation.slideInHorizontally\n",
+    "import androidx.compose.animation.slideOutHorizontally\n",
+])
+write(ng, t)
+print("[+] 页面切换改为直接跳转：pager 瞬时切页 / 去掉滑屏滚动动画与 NavHost 转场")
 
 # ------------------------------------------------------------------- 7. 校验
 left = [p for p, t in text_files() if old_pkg in t or old_path in t]
@@ -645,12 +759,20 @@ assert "showUninstallDialog" in read("app/src/main/java/" + new_path + "/ui/page
 bb = read("app/src/main/java/" + new_path + "/ui/component/bottombar/BottomBar.kt")
 assert "AModule(" not in bb and "Icons.Filled.Build" not in bb
 assert "Icons.Rounded.Dashboard" in bb and "R.string.kpm" in bb
+assert "SuperUser(" in bb
 ms = read("app/src/main/java/" + new_path + "/ui/MainScreen.kt")
 assert "BottomBarDestination.AModule" not in ms and "APModuleScreen" not in ms
 assert "userScrollEnabled = false" in ms
 hm = read("app/src/main/java/" + new_path + "/ui/page/home/HomeMiuix.kt")
-assert "BottomBarDestination.AModule" not in hm and "onApmClick = { }" in hm
+assert "BottomBarDestination.AModule" not in hm and "onApmClick = { }" not in hm
+assert "availablePages.indexOf(BottomBarDestination.SuperUser)" in hm
 assert not [p for p, t in text_files() if "BottomBarDestination.AModule" in t]
+assert "pagerState.scrollToPage(targetIndex)" in ms
+assert "MutatePriority" not in ms and "EaseInOut" not in ms and "isNavigating" not in ms
+assert "userScrollEnabled = false" in ms
+ng = read("app/src/main/java/" + new_path + "/ui/navigation/NavGraph.kt")
+assert "enterTransition" not in ng and "slideInHorizontally" not in ng and "fadeOut" not in ng
+assert "NavHost(" in ng
 assert '    "downloadKpimg",\n' not in read("app/build.gradle.kts")
 print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / kpimg 信任表待改写")
 PY
