@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # =============================================================================
-# APatch 云编译脚本，只做以下五件事：
+# APatch 云编译脚本，只做以下七件事：
 #   1. 包名 me.bmax.apatch -> com.mi.apatch
 #      （namespace + applicationId + Java/AIDL 目录 + Manifest + proguard +
 #       JNI FindClass 斜杠路径 + Rust DEFAULT_PACKAGE 全量同步）
-#   2. 版本号固定：versionCode = 1，versionName = 1.0
+#   2. 版本号固定：versionCode = 7758258，versionName = 1.0
 #      （Gradle getVersionCode/getGitDescribe 与 apd VERSION_CODE/VERSION_NAME
-#       全部写死，不依赖 git 哈希 / commit 数 / version.properties epoch，且无 v 前缀）
+#       全部写死，不依赖 git 哈希 / commit 数 / version.properties epoch，且无 v 前缀；
+#       主界面 HomeAPatch.kt 里拼的 "v" 前缀也一并去掉）
 #   3. 只编译 KernelPatch 最新版（0.14.0），去掉旧版兼容：
 #      downloadCompatKpatch（0.10.7 kpatch）、util_functions.sh 写死的
 #      0.10.4/164、libkpatch.so 及 su 回退链
@@ -17,12 +18,16 @@
 #      证书摘要 -> 本轮生成的 keystore 的 X.509 DER SHA-256。密钥现场生成、
 #      无需任何 Secret/仓库文件；APK 与 kpimg 用同一把钥匙即自洽。
 #      代价：每轮编译都要重新修补并刷入 boot，且不能覆盖安装旧包。
+#   6. 设置页精简：语言选项隐藏，发送日志与卸载入口连同相关对话框一并剔除
+#      （主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
+#   7. 导航栏精简：系统模块（APM）入口剔除；内核模块图标改用主题页
+#      "界面风格"选项的 Icons.Rounded.Dashboard
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
 #   NEW_PKG             新包名，默认 com.mi.apatch
 #   FIXED_VERSION_NAME  固定版本名，默认 1.0
-#   FIXED_VERSION_CODE  固定版本码，默认 1
+#   FIXED_VERSION_CODE  固定版本码，默认 7758258
 #   REQUIRE_KP_VERSION  期望的内核补丁版本，默认 0.14.0
 # =============================================================================
 set -euo pipefail
@@ -32,7 +37,7 @@ ROOT="$(cd "$ROOT" && pwd)"
 export ROOT
 export NEW_PKG="${NEW_PKG:-com.mi.apatch}"
 export FIXED_VERSION_NAME="${FIXED_VERSION_NAME:-1.0}"
-export FIXED_VERSION_CODE="${FIXED_VERSION_CODE:-1}"
+export FIXED_VERSION_CODE="${FIXED_VERSION_CODE:-7758258}"
 export REQUIRE_KP_VERSION="${REQUIRE_KP_VERSION:-0.14.0}"
 
 # 脚本位于仓库内时，全量文本扫描必须跳过自身，否则会覆盖正在执行的脚本文件
@@ -210,6 +215,14 @@ sub("apd/build.rs",
     '            // fallback if version resolution ever fails\n'
     '            println!("cargo:warning=Failed to resolve version, using 0.0.0");')
 
+# ------------------------------------- 4.5 主界面版本号不再拼小写 v 前缀
+#     上游 HomeAPatch.kt 的 APTopBar subtitle 自己写了 "v${...}"，
+#     之前只固定了 versionName / versionCode，没动这层拼接，所以仍显示 v1.0 (1)。
+sub("app/src/main/java/" + new_path + "/ui/page/home/HomeAPatch.kt",
+    '        subtitle = "v${managerVersion.first} (${managerVersion.second})",',
+    '        subtitle = "${managerVersion.first} (${managerVersion.second})",')
+print(f"[+] 主界面去掉小写 v 前缀：显示 {fixed_name} ({fixed_code})")
+
 # --------------------------------------------------- 5. 去掉旧版兼容
 # 5.1 删掉 0.10.7 compat kpatch 下载任务与 preBuild 依赖
 sub("app/build.gradle.kts",
@@ -353,6 +366,247 @@ if old not in t:
 write(vm, t.replace(old, 'checkUpdate = settingsRepo.getBoolean("check_update", false),', 1))
 print("[+] 检查更新默认关闭")
 
+# ------------------------------------------------------- 6.5 设置页精简
+#      两套 UI（APatch / Miuix）都要处理，否则另一种主题下入口还在。
+#      语言：只隐藏选项，SettingsViewModel.updateLanguage 等逻辑保留（无引用不影响编译）；
+#      发送日志 / 卸载：入口 + 对话框 + 枚举项 + when 分支整条链一起删。
+def drop(t, old, label):
+    if old not in t:
+        sys.exit(f"[!] {label}: 未匹配到预期片段，源码结构可能已变化")
+    return t.replace(old, "", 1)
+
+def drop_re(t, pat, label):
+    new, n = re.subn(pat, "", t, count=1, flags=re.S)
+    if n != 1:
+        sys.exit(f"[!] {label}: 正则未匹配到预期片段，源码结构可能已变化")
+    return new
+
+def drop_imports(t, lines):
+    for line in lines:
+        t = t.replace(line, "")
+    return t
+
+sd = "app/src/main/java/" + new_path + "/ui/page/settings/"
+
+# ---- SettingsAPatch.kt ----
+f = sd + "SettingsAPatch.kt"
+t = read(f)
+t = drop(t, """    var showUninstallDialog by remember { mutableStateOf(false) }
+
+    if (showUninstallDialog) {
+        UninstallDialogAPatch(
+            isJailbreak = uiState.isJailbreak,
+            onDismiss = { showUninstallDialog = false },
+        )
+    }
+
+""", "SettingsAPatch.kt: 卸载状态/弹窗")
+t = drop(t, """                // language
+                val languagesValues = stringArrayResource(R.array.languages_values)
+                DropdownItemAPatch(
+                    title = stringResource(R.string.settings_app_language),
+                    summary = stringResource(R.string.settings_app_language_summary),
+                    items = stringArrayResource(R.array.languages).toList(),
+                    selectedIndex = uiState.currentLanguageIndex,
+                    icon = Icons.Filled.Translate,
+                    onSelectedIndexChange = { index ->
+                        val tag = if (index == 0) "" else languagesValues[index]
+                        viewModel.updateLanguage(context, tag, index)
+                    }
+                )
+""", "SettingsAPatch.kt: 语言选项")
+t = drop(t, """                // save log
+                ActionItem(
+                    title = stringResource(R.string.send_log),
+                    summary = stringResource(R.string.send_log_summary),
+                    icon = Icons.Filled.BugReport,
+                    onClick = { viewModel.showDialog(SettingDialogType.SEND_LOG) }
+                )
+
+""", "SettingsAPatch.kt: 发送日志入口")
+t = drop(t, """                // uninstall
+                if (uiState.isApatchInstalled) {
+                    ActionItem(
+                        title = stringResource(R.string.home_dialog_uninstall_title),
+                        summary = stringResource(R.string.mode_uninstall_method_all_summary),
+                        icon = Icons.Rounded.DeleteForever,
+                        onClick = { showUninstallDialog = true }
+                    )
+                }
+
+""", "SettingsAPatch.kt: 卸载入口")
+t = drop_re(t, r'\n@Composable\nprivate fun UninstallDialogAPatch\(.*\Z',
+            "SettingsAPatch.kt: 卸载对话框函数")
+t = drop_imports(t, [
+    "import androidx.compose.material.icons.filled.BugReport\n",
+    "import androidx.compose.material.icons.filled.Translate\n",
+    "import androidx.compose.material.icons.rounded.DeleteForever\n",
+    "import androidx.compose.ui.res.stringArrayResource\n",
+    "import androidx.compose.runtime.saveable.rememberSaveable\n",
+    "import androidx.compose.runtime.mutableStateOf\n",
+    f"import {new_pkg}.ui.component.UninstallType\n",
+    f"import {new_pkg}.ui.page.patch.PatchMode\n",
+    f"import {new_pkg}.ui.component.settingsitem.DropdownItemAPatch\n",
+])
+write(f, t)
+
+# ---- SettingsMiuix.kt ----
+f = sd + "SettingsMiuix.kt"
+t = read(f)
+t = drop(t, """    val showUninstallDialog = remember { mutableStateOf(false) }
+    UninstallDialog(
+        show = showUninstallDialog.value,
+        isJailbreak = uiState.isJailbreak,
+        onDismiss = { showUninstallDialog.value = false }
+    )
+
+""", "SettingsMiuix.kt: 卸载状态/弹窗")
+t = drop(t, """                    // language
+                    val languagesValues = stringArrayResource(R.array.languages_values)
+                    DropdownItem(
+                        title = stringResource(R.string.settings_app_language),
+                        summary = stringResource(R.string.settings_app_language_summary),
+                        items = stringArrayResource(R.array.languages).toList(),
+                        selectedIndex = uiState.currentLanguageIndex,
+                        icon = Icons.Filled.Translate,
+                        onSelectedIndexChange = { index ->
+                            val tag = if (index == 0) "" else languagesValues[index]
+                            viewModel.updateLanguage(context, tag, index)
+                        }
+                    )
+
+""", "SettingsMiuix.kt: 语言选项")
+t = drop(t, """                    // save log
+                    ArrowItem(
+                        title = stringResource(R.string.send_log),
+                        summary = stringResource(R.string.send_log_summary),
+                        icon = Icons.Filled.BugReport,
+                        onClick = { viewModel.showDialog(SettingDialogType.SEND_LOG) }
+                    )
+
+""", "SettingsMiuix.kt: 发送日志入口")
+t = drop(t, """                    // uninstall
+                    ArrowItem(
+                        title = stringResource(R.string.home_dialog_uninstall_title),
+                        summary = stringResource(R.string.mode_uninstall_method_all_summary),
+                        icon = Icons.Rounded.DeleteForever,
+                        onClick = { showUninstallDialog.value = true }
+                    )
+
+""", "SettingsMiuix.kt: 卸载入口")
+t = drop_imports(t, [
+    "import androidx.compose.material.icons.filled.BugReport\n",
+    "import androidx.compose.material.icons.filled.Translate\n",
+    "import androidx.compose.material.icons.rounded.DeleteForever\n",
+    "import androidx.compose.ui.res.stringArrayResource\n",
+    "import androidx.compose.runtime.mutableStateOf\n",
+    "import androidx.compose.runtime.remember\n",
+    f"import {new_pkg}.ui.component.miuix.UninstallDialog\n",
+    f"import {new_pkg}.ui.component.settingsitem.DropdownItemMiuix as DropdownItem\n",
+])
+write(f, t)
+
+# ---- 发送日志对话框 / 枚举 / when 分支整条链 ----
+f = sd + "SettingsUiState.kt"
+t = drop(read(f), "    SEND_LOG,\n", "SettingsUiState.kt: SEND_LOG 枚举项")
+write(f, t)
+
+f = sd + "SettingsDialogs.kt"
+t = drop(read(f), """        SettingDialogType.SEND_LOG -> when (LocalUiMode.current) {
+            UiMode.Miuix -> LogDialogMiuix(viewModel)
+            UiMode.APatch -> LogDialogAPatch(viewModel)
+        }
+
+""", "SettingsDialogs.kt: SEND_LOG 分支")
+write(f, t)
+
+f = sd + "SettingsDialogsAPatch.kt"
+t = drop_re(read(f),
+    r'@Composable\nfun LogDialogAPatch\(.*?(?=@Composable\nfun SelinuxHideWarningDialogAPatch\()',
+    "SettingsDialogsAPatch.kt: LogDialogAPatch / LogOptionContent")
+write(f, t)
+
+f = sd + "SettingsDialogsMiuix.kt"
+t = drop_re(read(f),
+    r'@Composable\nfun LogDialogMiuix\(.*?(?=@Composable\nfun ResetSUPathDialogMiuix\()',
+    "SettingsDialogsMiuix.kt: LogDialogMiuix")
+write(f, t)
+print("[+] 设置页精简：语言选项隐藏 / 发送日志与卸载整条链剔除（两套 UI）")
+
+def sub_text(t, old, new, label):
+    if old not in t:
+        sys.exit(f"[!] {label}: 未匹配到预期片段，源码结构可能已变化")
+    return t.replace(old, new, 1)
+
+# ------------------------------------------------------- 6.6 导航栏精简
+#      BottomBarDestination 是三套导航栏（Miuix 底栏/侧栏 + APatch Dock）共用的
+#      数据源，删枚举项即可一处生效。KModule 图标换成主题页"界面风格"选项用的
+#      Icons.Rounded.Dashboard（ThemeScreenAPatch/Miuix 的 settings_ui_mode 项）。
+bb = "app/src/main/java/" + new_path + "/ui/component/bottombar/BottomBar.kt"
+t = read(bb)
+t = drop(t, """    AModule(
+        R.string.apm,
+        Icons.Filled.Extension,
+        Icons.Outlined.Extension,
+        false,
+        true
+    ),
+""", "BottomBar.kt: AModule 枚举项")
+t = sub_text(t, """    KModule(
+        R.string.kpm,
+        Icons.Filled.Build,
+        Icons.Outlined.Build,
+        true,
+        false
+    ),
+""", """    KModule(
+        R.string.kpm,
+        Icons.Rounded.Dashboard,
+        Icons.Rounded.Dashboard,
+        true,
+        false
+    ),
+""", "BottomBar.kt: KModule 图标")
+t = drop_imports(t, [
+    "import androidx.compose.material.icons.filled.Build\n",
+    "import androidx.compose.material.icons.outlined.Build\n",
+    "import androidx.compose.material.icons.filled.Extension\n",
+    "import androidx.compose.material.icons.outlined.Extension\n",
+])
+if "import androidx.compose.material.icons.rounded.Dashboard\n" not in t:
+    t = t.replace("import androidx.compose.material.icons.Icons\n",
+                  "import androidx.compose.material.icons.Icons\nimport androidx.compose.material.icons.rounded.Dashboard\n", 1)
+write(bb, t)
+
+# ---- MainScreen.kt：pager 滑动开关与 AModule -> APModuleScreen 分支 ----
+ms = "app/src/main/java/" + new_path + "/ui/MainScreen.kt"
+t = read(ms)
+t = sub_text(t,
+    "                userScrollEnabled = availablePages.contains(BottomBarDestination.AModule),\n",
+    "                userScrollEnabled = false,\n",
+    "MainScreen.kt: userScrollEnabled")
+t = drop(t, """                        BottomBarDestination.AModule -> APModuleScreen(
+                            modifier = pageModifier,
+                            bottomPadding = bottomPadding,
+                            isCurrentPage = isCurrentPage
+                        )
+
+""", "MainScreen.kt: AModule 分支")
+t = drop_imports(t, [f"import {new_pkg}.ui.page.apm.APModuleScreen\n"])
+write(ms, t)
+
+# ---- HomeMiuix.kt：主界面卡片的系统模块点击不再跳转（卡片本身保留） ----
+hm = "app/src/main/java/" + new_path + "/ui/page/home/HomeMiuix.kt"
+t = read(hm)
+t = sub_text(t, """                        onApmClick = {
+                            val index = availablePages.indexOf(BottomBarDestination.AModule)
+                            if (index != -1) navigator.switchToTab(index)
+                        },
+""", """                        onApmClick = { },
+""", "HomeMiuix.kt: onApmClick 跳转")
+write(hm, t)
+print("[+] 导航栏精简：系统模块剔除 / 内核模块改用界面风格图标 Dashboard")
+
 # ------------------------------------------------------------------- 7. 校验
 left = [p for p, t in text_files() if old_pkg in t or old_path in t]
 if left:
@@ -362,6 +616,9 @@ assert f'applicationId = "{new_pkg}"' in read("app/build.gradle.kts")
 assert f'return "{fixed_name}"' in read("build.gradle.kts")
 g = read("build.gradle.kts")
 assert f'return {fixed_code}' in g
+home = read("app/src/main/java/" + new_path + "/ui/page/home/HomeAPatch.kt")
+assert 'subtitle = "v${managerVersion.first}' not in home
+assert 'subtitle = "${managerVersion.first} (${managerVersion.second})"' in home
 assert 'getGitCommitCount' not in g and 'managerVersionEpoch' not in g
 rs = read("apd/build.rs")
 assert f'String::from("{fixed_name}")' in rs and 'args(["describe", "--tags", "--always"])' not in rs
@@ -377,6 +634,23 @@ assert "0.10.4" not in read("app/src/main/assets/util_functions.sh")
 assert "libkpatch.so" not in read("app/src/main/java/" + new_path + "/util/APatchCli.kt")
 assert "libkpatch.so" not in read("app/src/main/java/" + new_path + "/ui/page/patch/utils/PatchEngine.kt")
 assert 'settingsRepo.getBoolean("check_update", false)' in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsViewModel.kt")
+for f in ["SettingsAPatch.kt", "SettingsMiuix.kt"]:
+    t = read("app/src/main/java/" + new_path + "/ui/page/settings/" + f)
+    for token in ["settings_app_language", "R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
+        assert token not in t, f"{f}: 仍残留 {token}"
+assert "SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsUiState.kt")
+assert "SettingDialogType.SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsDialogs.kt")
+# 主界面卸载入口不受影响，别误删
+assert "showUninstallDialog" in read("app/src/main/java/" + new_path + "/ui/page/home/HomeAPatch.kt")
+bb = read("app/src/main/java/" + new_path + "/ui/component/bottombar/BottomBar.kt")
+assert "AModule(" not in bb and "Icons.Filled.Build" not in bb
+assert "Icons.Rounded.Dashboard" in bb and "R.string.kpm" in bb
+ms = read("app/src/main/java/" + new_path + "/ui/MainScreen.kt")
+assert "BottomBarDestination.AModule" not in ms and "APModuleScreen" not in ms
+assert "userScrollEnabled = false" in ms
+hm = read("app/src/main/java/" + new_path + "/ui/page/home/HomeMiuix.kt")
+assert "BottomBarDestination.AModule" not in hm and "onApmClick = { }" in hm
+assert not [p for p, t in text_files() if "BottomBarDestination.AModule" in t]
 assert '    "downloadKpimg",\n' not in read("app/build.gradle.kts")
 print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / kpimg 信任表待改写")
 PY
