@@ -44,12 +44,14 @@ jobs:
           workspaces: apd
           cache-targets: false
 
-      # 改包名、固定版本 1.0 (1)、去旧版兼容、检查更新默认关闭、修补 kpimg 信任表，只编译正式版并签名
+      # 改包名、固定版本 1.0 (7758258)、无 v 前缀、去旧版兼容、检查更新默认关闭、
+      # 设置页精简（语言隐藏 / 发送日志与卸载剔除）、导航栏精简（系统模块剔除 / KPM 图标换 Dashboard）、
+      # 修补 kpimg 信任表，只编译正式版并签名
       - name: Patch sources and build signed Release
         env:
           NEW_PKG: com.mi.apatch
           FIXED_VERSION_NAME: '1.0'
-          FIXED_VERSION_CODE: '1'
+          FIXED_VERSION_CODE: '7758258'
           REQUIRE_KP_VERSION: 0.14.0
         run: bash cloud-build.sh "$GITHUB_WORKSPACE"
 
