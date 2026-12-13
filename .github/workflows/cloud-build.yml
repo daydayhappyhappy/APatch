@@ -45,8 +45,8 @@ jobs:
           cache-targets: false
 
       # 改包名、固定版本 1.0 (7758258)、无 v 前缀、去旧版兼容、检查更新默认关闭、
-      # 设置页精简（语言隐藏 / 发送日志与卸载剔除）、导航栏精简（系统模块剔除 / KPM 图标换 Dashboard）、
-      # 修补 kpimg 信任表，只编译正式版并签名
+      # 设置页精简（语言隐藏 / 发送日志与卸载剔除）、导航栏精简（系统模块剔除 / 卡片改跳超级用户 / KPM 图标换 Dashboard）、
+      # 页面切换直接跳转（瞬时切页 / 无滑屏动画与转场）、修补 kpimg 信任表，只编译正式版并签名
       - name: Patch sources and build signed Release
         env:
           NEW_PKG: com.mi.apatch
