@@ -20,9 +20,8 @@
 #      证书摘要 -> 本轮生成的 keystore 的 X.509 DER SHA-256。密钥现场生成、
 #      无需任何 Secret/仓库文件；APK 与 kpimg 用同一把钥匙即自洽。
 #      代价：每轮编译都要重新修补并刷入 boot，且不能覆盖安装旧包。
-#   6. 设置页精简：语言选项保留但只列 English / 简体中文（见第 12 条），
-#      发送日志与卸载入口连同相关对话框一并剔除
-#      （主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
+#   6. 设置页精简：语言选项隐藏（原有行为不变），发送日志与卸载入口连同
+#      相关对话框一并剔除（主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
 #   7. 导航栏精简：系统模块（APM）入口剔除，Miuix 主界面卡片点击改跳超级用户页，
 #      标题同步改成"超级用户"、数量改取 suCount（不再显示"系统模块"+APM 数量）；
 #      内核模块图标改用主题页"界面风格"选项的 Icons.Rounded.Dashboard
@@ -36,10 +35,11 @@
 #  11. 底栏顺序固定为 主页 - 超级用户 - 内核模块 - 设置：
 #      BottomBarDestination 枚举整体重排（三套导航栏 + pager 共用这份顺序，
 #      无硬编码页索引，改枚举即全量生效）
-#  12. 语言仅留原版英文和简体中文：设置页语言下拉恢复并裁成
-#      跟随系统 / English / 简体中文（default / en / zh-CN）三项，
+#  12. 语言仅留原版英文和简体中文（不改设置页：语言选项仍按第 6 条隐藏）：
+#      arrays.xml 两个数组裁成 跟随系统 / English / 简体中文 三项，
 #      删掉其余 42 个 values-* 翻译目录，只保留 values（英文）、values-night、
-#      values-zh-rCN；localeConfig 显式声明 en 与 zh-CN，关闭 AGP 自动生成
+#      values-zh-rCN；localeConfig 显式声明 en 与 zh-CN，关闭 AGP 自动生成。
+#      系统设置里的"应用语言"列表因此只列 English / 简体中文（+ 系统默认）
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
@@ -407,8 +407,9 @@ print("[+] 检查更新默认关闭（SettingsViewModel / Home.kt 启动检查�
 
 # ------------------------------------------------------- 6.5 设置页精简
 #      两套 UI（APatch / Miuix）都要处理，否则另一种主题下入口还在。
-#      语言下拉保留（6.9 段把候选项裁成英文/简体中文），相关 import 与
-#      SettingsViewModel.updateLanguage 逻辑原样不动；
+#      语言：继续隐藏语言选项（原有行为不变），SettingsViewModel.updateLanguage
+#      等逻辑保留（无引用不影响编译）；6.9 段的语言裁剪只作用于包内资源与
+#      系统"应用语言"列表，不会把设置页里的语言入口改回来。
 #      发送日志 / 卸载：入口 + 对话框 + 枚举项 + when 分支整条链一起删。
 def drop(t, old, label):
     if old not in t:
@@ -441,6 +442,20 @@ t = drop(t, """    var showUninstallDialog by remember { mutableStateOf(false) }
     }
 
 """, "SettingsAPatch.kt: 卸载状态/弹窗")
+t = drop(t, """                // language
+                val languagesValues = stringArrayResource(R.array.languages_values)
+                DropdownItemAPatch(
+                    title = stringResource(R.string.settings_app_language),
+                    summary = stringResource(R.string.settings_app_language_summary),
+                    items = stringArrayResource(R.array.languages).toList(),
+                    selectedIndex = uiState.currentLanguageIndex,
+                    icon = Icons.Filled.Translate,
+                    onSelectedIndexChange = { index ->
+                        val tag = if (index == 0) "" else languagesValues[index]
+                        viewModel.updateLanguage(context, tag, index)
+                    }
+                )
+""", "SettingsAPatch.kt: 语言选项")
 t = drop(t, """                // save log
                 ActionItem(
                     title = stringResource(R.string.send_log),
@@ -465,11 +480,14 @@ t = drop_re(t, r'\n@Composable\nprivate fun UninstallDialogAPatch\(.*\Z',
             "SettingsAPatch.kt: 卸载对话框函数")
 t = drop_imports(t, [
     "import androidx.compose.material.icons.filled.BugReport\n",
+    "import androidx.compose.material.icons.filled.Translate\n",
     "import androidx.compose.material.icons.rounded.DeleteForever\n",
+    "import androidx.compose.ui.res.stringArrayResource\n",
     "import androidx.compose.runtime.saveable.rememberSaveable\n",
     "import androidx.compose.runtime.mutableStateOf\n",
     f"import {new_pkg}.ui.component.UninstallType\n",
     f"import {new_pkg}.ui.page.patch.PatchMode\n",
+    f"import {new_pkg}.ui.component.settingsitem.DropdownItemAPatch\n",
 ])
 write(f, t)
 
@@ -484,6 +502,21 @@ t = drop(t, """    val showUninstallDialog = remember { mutableStateOf(false) }
     )
 
 """, "SettingsMiuix.kt: 卸载状态/弹窗")
+t = drop(t, """                    // language
+                    val languagesValues = stringArrayResource(R.array.languages_values)
+                    DropdownItem(
+                        title = stringResource(R.string.settings_app_language),
+                        summary = stringResource(R.string.settings_app_language_summary),
+                        items = stringArrayResource(R.array.languages).toList(),
+                        selectedIndex = uiState.currentLanguageIndex,
+                        icon = Icons.Filled.Translate,
+                        onSelectedIndexChange = { index ->
+                            val tag = if (index == 0) "" else languagesValues[index]
+                            viewModel.updateLanguage(context, tag, index)
+                        }
+                    )
+
+""", "SettingsMiuix.kt: 语言选项")
 t = drop(t, """                    // save log
                     ArrowItem(
                         title = stringResource(R.string.send_log),
@@ -504,10 +537,13 @@ t = drop(t, """                    // uninstall
 """, "SettingsMiuix.kt: 卸载入口")
 t = drop_imports(t, [
     "import androidx.compose.material.icons.filled.BugReport\n",
+    "import androidx.compose.material.icons.filled.Translate\n",
     "import androidx.compose.material.icons.rounded.DeleteForever\n",
+    "import androidx.compose.ui.res.stringArrayResource\n",
     "import androidx.compose.runtime.mutableStateOf\n",
     "import androidx.compose.runtime.remember\n",
     f"import {new_pkg}.ui.component.miuix.UninstallDialog\n",
+    f"import {new_pkg}.ui.component.settingsitem.DropdownItemMiuix as DropdownItem\n",
 ])
 write(f, t)
 
@@ -536,7 +572,7 @@ t = drop_re(read(f),
     r'@Composable\nfun LogDialogMiuix\(.*?(?=@Composable\nfun ResetSUPathDialogMiuix\()',
     "SettingsDialogsMiuix.kt: LogDialogMiuix")
 write(f, t)
-print("[+] 设置页精简：语言下拉保留（候选项见 6.9 段裁剪）/ 发送日志与卸载整条链剔除（两套 UI）")
+print("[+] 设置页精简：语言选项隐藏（保持原有行为）/ 发送日志与卸载整条链剔除（两套 UI）")
 
 def sub_text(t, old, new, label):
     if old not in t:
@@ -794,9 +830,9 @@ print("[+] 模糊效果默认关闭（MainActivity / Backdrop / ThemeState / The
 # --------------------------------------------------- 6.9 语言仅留原版英文和简体中文
 #     values/ 是默认英文，values-zh-rCN 是简体中文，其余 values-* 都是翻译包
 #     （README 明确说翻译由 LLM 管理）。四处同步才算"仅留"：
-#       1) arrays.xml 两个数组裁成 3 项，index 0 仍是"跟随系统"：两套设置页都用
-#          if (index == 0) "" else languagesValues[index] 把第 0 项当清空语言覆盖，
-#          删掉它会让选中的语言与写入的 tag 错位；
+#       1) arrays.xml 两个数组裁成 3 项，index 0 仍是"跟随系统"（不新增第三种
+#          语言，只是清空语言覆盖的占位）；保留它的结构与上游一致，避免
+#          SettingsViewModel 里对 languages_values 的索引逻辑出现错位；
 #       2) 删掉其余翻译目录，只留 values（英文）/ values-night / values-zh-rCN，
 #          系统语言为其他语言时回落英文；
 #       3) res/xml/locales_config.xml 显式声明 en + zh-CN，关掉 AGP 自动生成，
@@ -889,12 +925,8 @@ assert "val checkUpdate: Boolean = false" in read("app/src/main/java/" + new_pat
 assert not [p for p, t in text_files() if 'getBoolean("check_update", true)' in t or 'getBoolean(key, true)' in t]
 for f in ["SettingsAPatch.kt", "SettingsMiuix.kt"]:
     t = read("app/src/main/java/" + new_path + "/ui/page/settings/" + f)
-    for token in ["R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
+    for token in ["settings_app_language", "R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
         assert token not in t, f"{f}: 仍残留 {token}"
-    # 语言下拉保留，且相关 import / ViewModel 调用链完整
-    for token in ["R.array.languages", "R.array.languages_values", "Icons.Filled.Translate",
-                  "stringArrayResource", "viewModel.updateLanguage"]:
-        assert token in t, f"{f}: 语言下拉被误删，缺少 {token}"
 assert "SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsUiState.kt")
 assert "SettingDialogType.SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsDialogs.kt")
 # 主界面卸载入口不受影响，别误删
