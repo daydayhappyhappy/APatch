@@ -11,7 +11,9 @@
 #   3. 只编译 KernelPatch 最新版（0.14.0），去掉旧版兼容：
 #      downloadCompatKpatch（0.10.7 kpatch）、util_functions.sh 写死的
 #      0.10.4/164、libkpatch.so 及 su 回退链
-#   4. 检查更新默认关闭（设置页开关保留，用户可手动打开）
+#   4. 检查更新默认关闭：SettingsViewModel / Home.kt 启动检查与 listener /
+#      SettingsUiState 三处默认值同步为 false（只改一处仍会联网检测）；
+#      设置页开关保留，用户可手动打开
 #   5. 让内核认这个改了包名的管理器（否则修补 boot 后拿不到 ROOT）：
 #      直接拉 KernelPatch release 里现成的 kpimg-android，无需编译源码，对其
 #      硬编码的 trusted_managers[] 做 96 字节替换：包名 -> com.mi.apatch，
@@ -357,7 +359,12 @@ if p.exists(): p.unlink()
 print("[+] 已移除旧版兼容：0.10.7 compat kpatch / 0.10.4 写死值 / libkpatch su 回退链")
 
 # ------------------------------------------- 6. 检查更新默认关闭
-#      只翻默认值，设置页开关本身保留，用户随时可手动打开
+#      三处默认值必须同步，只改 SettingsViewModel 是不够的：
+#      Home.kt 的 rememberCheckUpdate() 另读一份 prefs，首次启动 prefs 里
+#      还没有 check_update 键时它按 true 返回，HomeScreen 的 LaunchedEffect
+#      就会调 viewModel.checkUpdate() 联网检查（开关显示关、实际仍在查）。
+#      SettingsRepositoryImpl.prefs 就是 APApplication.sharedPreferences，
+#      是同一份 prefs，所以用户手动打开开关写入 true 后，listener 仍能收到。
 vm = "app/src/main/java/" + new_path + "/ui/page/settings/SettingsViewModel.kt"
 if not rp(vm).exists():
     sys.exit(f"[!] 缺少 {vm}，无法修改检查更新默认值")
@@ -366,7 +373,16 @@ old = 'checkUpdate = settingsRepo.getBoolean("check_update", true),'
 if old not in t:
     sys.exit("[!] SettingsViewModel.kt: 检查更新默认值定位失败")
 write(vm, t.replace(old, 'checkUpdate = settingsRepo.getBoolean("check_update", false),', 1))
-print("[+] 检查更新默认关闭")
+
+home_kt = "app/src/main/java/" + new_path + "/ui/page/home/Home.kt"
+sub(home_kt, 'initialValue = prefs.getBoolean("check_update", true)',
+    'initialValue = prefs.getBoolean("check_update", false)')
+sub(home_kt, 'if (key == "check_update") value = p.getBoolean(key, true)',
+    'if (key == "check_update") value = p.getBoolean(key, false)')
+
+sub("app/src/main/java/" + new_path + "/ui/page/settings/SettingsUiState.kt",
+    "val checkUpdate: Boolean = true,", "val checkUpdate: Boolean = false,")
+print("[+] 检查更新默认关闭（SettingsViewModel / Home.kt 启动检查与 listener / SettingsUiState 三处同步）")
 
 # ------------------------------------------------------- 6.5 设置页精简
 #      两套 UI（APatch / Miuix）都要处理，否则另一种主题下入口还在。
@@ -748,6 +764,12 @@ assert "0.10.4" not in read("app/src/main/assets/util_functions.sh")
 assert "libkpatch.so" not in read("app/src/main/java/" + new_path + "/util/APatchCli.kt")
 assert "libkpatch.so" not in read("app/src/main/java/" + new_path + "/ui/page/patch/utils/PatchEngine.kt")
 assert 'settingsRepo.getBoolean("check_update", false)' in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsViewModel.kt")
+h = read("app/src/main/java/" + new_path + "/ui/page/home/Home.kt")
+assert 'initialValue = prefs.getBoolean("check_update", false)' in h
+assert 'if (key == "check_update") value = p.getBoolean(key, false)' in h
+assert "val checkUpdate: Boolean = false" in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsUiState.kt")
+# 全仓库不允许再有任何以 true 为缺省值的 check_update 读取
+assert not [p for p, t in text_files() if 'getBoolean("check_update", true)' in t or 'getBoolean(key, true)' in t]
 for f in ["SettingsAPatch.kt", "SettingsMiuix.kt"]:
     t = read("app/src/main/java/" + new_path + "/ui/page/settings/" + f)
     for token in ["settings_app_language", "R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
