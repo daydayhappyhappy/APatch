@@ -28,6 +28,8 @@ export REQUIRE_KP_VERSION="${REQUIRE_KP_VERSION:-0.14.0}"
 export SKIP_BUILD="${SKIP_BUILD:-0}"
 
 cd "$ROOT"
+# 脚本位于仓库内时，全量文本扫描必须跳过自身，否则会覆盖正在执行的脚本文件
+export SELF_SCRIPT="$(realpath "$0")"
 echo "[*] 源码: $ROOT"
 echo "[*] 包名: $NEW_PKG | 固定版本名: $FIXED_VERSION_NAME | KernelPatch: $REQUIRE_KP_VERSION（仅最新 / 无旧版兼容）"
 
@@ -35,6 +37,7 @@ python3 - <<'PY'
 import os, re, shutil, pathlib, sys
 
 root = os.environ["ROOT"]
+self_script = os.path.abspath(os.environ.get("SELF_SCRIPT", ""))
 new_pkg = os.environ["NEW_PKG"]
 fixed_name = os.environ["FIXED_VERSION_NAME"]
 require_kp = os.environ["REQUIRE_KP_VERSION"]
@@ -57,13 +60,17 @@ def sub(p, old, new, required=True):
     return True
 
 def text_files():
-    skip_dirs = {".git", ".gradle", "build", "target", ".idea"}
+    # 绝不碰脚本自身与 CI 配置：bash 按字节偏移边读边执行，覆盖自身会直接语法错乱
+    skip_dirs = {".git", ".gradle", "build", "target", ".idea", ".github"}
     skip_ext = {".so", ".ko", ".a", ".o", ".jar", ".png", ".jpg", ".jpeg",
                 ".webp", ".gif", ".zip", ".jks", ".keystore", ".bin", ".ttf"}
+    skip_names = {"cloud-build.sh", "cloud-build.yml"}
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in skip_dirs]
         for f in filenames:
             p = os.path.join(dirpath, f)
+            if os.path.abspath(p) == self_script or f in skip_names:
+                continue
             if os.path.splitext(f)[1].lower() in skip_ext:
                 continue
             try:
