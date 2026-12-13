@@ -1,6 +1,6 @@
 # 放到 fork 仓库的 .github/workflows/cloud-build.yml
 # 手动触发：Actions -> Cloud Build -> Run workflow
-# 无需配置任何 Secret，也无需往仓库提交密钥：签名密钥每轮现场生成
+# 无需配置任何 Secret：签名密钥每次构建现场生成
 name: Cloud Build (0.14.0 / com.mi.apatch)
 
 on:
@@ -44,18 +44,19 @@ jobs:
           workspaces: apd
           cache-targets: false
 
-      # 改包名、固定版本、去旧版兼容、修补 kpimg 信任表，只编译正式版并签名
+      # 改包名、固定版本 1.0 (1)、去旧版兼容、检查更新默认关闭、修补 kpimg 信任表，只编译正式版并签名
       - name: Patch sources and build signed Release
         env:
           NEW_PKG: com.mi.apatch
-          FIXED_VERSION_NAME: '7758258'
+          FIXED_VERSION_NAME: '1.0'
+          FIXED_VERSION_CODE: '1'
           REQUIRE_KP_VERSION: 0.14.0
         run: bash cloud-build.sh "$GITHUB_WORKSPACE"
 
       - name: Upload signed Release APK
         uses: actions/upload-artifact@v7
         with:
-          name: APatch-0.14.0-com.mi.apatch-7758258
+          name: APatch-0.14.0-com.mi.apatch-1.0
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: error
 
