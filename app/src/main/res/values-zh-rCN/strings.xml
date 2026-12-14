@@ -159,7 +159,7 @@
     <string name="mode_select_page_title">安装</string>
     <string name="mode_select_page_patch_and_install">直接安装（通常选择此项）</string>
     <string name="mode_select_page_select_file">选取要修补的启动镜像文件</string>
-    <string name="mode_select_page_install_inactive_slot">修补另一槽位内核（用于 OTA 之后）</string>
+    <string name="mode_select_page_install_inactive_slot">修补另一槽位（OTA 更新之后）</string>
     <string name="mode_select_page_install_inactive_slot_warning">重启后设备将强制启动到当前未激活的槽位！
 \n仅在 OTA 完成后使用此选项。
 \n确定要继续吗？</string>
@@ -321,7 +321,7 @@
     <string name="apm_shortcut_permission_tip_default">若创建快捷方式失败，请在系统设置中为本应用启用桌面快捷方式权限。</string>
     <string name="mode_install_method_select_file_summary">手动选择一个 Boot 镜像文件进行修补</string>
     <string name="mode_install_method_direct_install_summary">直接修补当前系统的 Boot 分区并安装</string>
-    <string name="mode_install_method_inactive_slot_summary">用于系统 OTA 更新后，安装到另一个槽位</string>
+    <string name="mode_install_method_inactive_slot_summary">系统 OTA 更新后，修补新槽位 Boot 分区</string>
     <string name="action_start_install">开始执行</string>
     <string name="action_select_file">选择文件</string>
     <string name="mode_uninstall_method_all_summary">还原镜像并移除相关组件</string>
@@ -356,10 +356,10 @@
     <string name="settings_ui_name_miuix">MIUI X</string>
     <string name="settings_ui_name_apatch">APatch</string>
     <string name="settings_ui_mode_apatch_summary">默认</string>
-    <string name="mode_select_page_ota_url">从 OTA URL 提取并修补</string>
-    <string name="mode_install_method_ota_url_summary">从 OTA URL 提取 Boot 镜像并直接修补</string>
-    <string name="action_enter_ota_url">输入 OTA 链接</string>
-    <string name="patch_ota_dialog_title">从 OTA URL 提取并修补</string>
+    <string name="mode_select_page_ota_url">OTA URL 链接中提取并修补</string>
+    <string name="mode_install_method_ota_url_summary">OTA URL 链接中提取 Boot 镜像文件并修补</string>
+    <string name="action_enter_ota_url">OTA 链接</string>
+    <string name="patch_ota_dialog_title">OTA URL 链接中提取并修补</string>
     <string name="patch_ota_url_label">OTA 链接</string>
     <string name="patch_ota_url_hint">https://.../ota.zip</string>
     <string name="patch_ota_url_invalid">请输入有效的 http:// 或 https:// 链接</string>
