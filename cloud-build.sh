@@ -24,14 +24,15 @@
 #      相关对话框一并剔除（主界面 HomeAPatch.kt 的卸载入口不动，只删设置页里的）
 #   7. 导航栏精简：系统模块（APM）入口剔除，Miuix 主界面卡片点击改跳超级用户页，
 #      标题同步改成"超级用户"、数量改取 suCount（不再显示"系统模块"+APM 数量）；
-#      内核模块图标改用主题页"界面风格"选项的 Icons.Rounded.Dashboard
+#      底栏图标统一处理见第 10 条（不再单独替换内核模块图标）
 #   8. 页面切换全部直接跳转：pager 用 scrollToPage 瞬时切页（不再滚过中间页）、
 #      去掉滑屏滚动动画与 NavHost 转场动画，userScrollEnabled 保持 false
 #   9. 模糊效果默认关闭：MainActivity 启动读取 / Backdrop 全局初始值 /
 #      ThemeState / ThemeViewModel 四处同步为 false（开关保留，可手动打开）
-#  10. 主页图标改用设备图标：底栏 Home 项的选中/未选中图标同步换成设备图标，
-#      默认取主页"设备信息"行在用的 Icons.Rounded.PhoneAndroid（编译必过）；
-#      HOME_ICON 可改成 Icons.Rounded.Devices 等 material-icons-extended 图标
+#  10. 底部导航栏图标统一为"模糊效果"图标：Home / SuperUser / KModule / Settings
+#      四个页面的选中与未选中（共 8 个槽位）全部换成主题页"模糊效果"开关
+#      在用的 Icons.Filled.BlurOn（上游已 import，编译必过）；
+#      BOTTOM_BAR_ICON 可改成 Icons.Rounded.Dashboard 等 material-icons-extended 图标
 #  11. 底栏顺序固定为 主页 - 超级用户 - 内核模块 - 设置：
 #      BottomBarDestination 枚举整体重排（三套导航栏 + pager 共用这份顺序，
 #      无硬编码页索引，改枚举即全量生效）
@@ -47,7 +48,7 @@
 #   FIXED_VERSION_NAME  固定版本名，默认 1.0
 #   FIXED_VERSION_CODE  固定版本码，默认 7758258
 #   REQUIRE_KP_VERSION  期望的内核补丁版本，默认 0.14.0
-#   HOME_ICON           主页底栏图标，默认 Icons.Rounded.PhoneAndroid
+#   BOTTOM_BAR_ICON    底栏统一图标，默认 Icons.Filled.BlurOn（模糊效果开关同款）
 # =============================================================================
 set -euo pipefail
 
@@ -58,7 +59,7 @@ export NEW_PKG="${NEW_PKG:-com.mi.apatch}"
 export FIXED_VERSION_NAME="${FIXED_VERSION_NAME:-1.0}"
 export FIXED_VERSION_CODE="${FIXED_VERSION_CODE:-7758258}"
 export REQUIRE_KP_VERSION="${REQUIRE_KP_VERSION:-0.14.0}"
-export HOME_ICON="${HOME_ICON:-Icons.Rounded.PhoneAndroid}"
+export BOTTOM_BAR_ICON="${BOTTOM_BAR_ICON:-Icons.Filled.BlurOn}"
 
 # 脚本位于仓库内时，全量文本扫描必须跳过自身，否则会覆盖正在执行的脚本文件
 # 必须在 cd 之前按原工作目录解析，避免相对路径失效
@@ -66,6 +67,7 @@ export SELF_SCRIPT="$(realpath "$0")"
 cd "$ROOT"
 echo "[*] 源码: $ROOT"
 echo "[*] 包名: $NEW_PKG | 版本: $FIXED_VERSION_NAME ($FIXED_VERSION_CODE) | KernelPatch: $REQUIRE_KP_VERSION（仅最新 / 无旧版兼容）"
+echo "[*] 底栏统一图标: $BOTTOM_BAR_ICON"
 
 python3 - <<'PY'
 import os, re, shutil, pathlib, sys
@@ -76,11 +78,11 @@ new_pkg = os.environ["NEW_PKG"]
 fixed_name = os.environ["FIXED_VERSION_NAME"]
 fixed_code = os.environ["FIXED_VERSION_CODE"]
 require_kp = os.environ["REQUIRE_KP_VERSION"]
-home_icon = os.environ["HOME_ICON"]
-if not re.fullmatch(r"Icons\.[A-Za-z]+\.[A-Za-z]+", home_icon):
-    sys.exit("[!] HOME_ICON 必须是 Icons.<风格>.<图标名>，例如 Icons.Rounded.PhoneAndroid")
-home_icon_import = "import androidx.compose.material.icons.%s.%s\n" % (
-    home_icon.split(".")[1].lower(), home_icon.split(".")[2])
+bar_icon = os.environ["BOTTOM_BAR_ICON"]
+if not re.fullmatch(r"Icons\.[A-Za-z]+\.[A-Za-z]+", bar_icon):
+    sys.exit("[!] BOTTOM_BAR_ICON 必须是 Icons.<风格>.<图标名>，例如 Icons.Filled.BlurOn")
+bar_icon_import = "import androidx.compose.material.icons.%s.%s\n" % (
+    bar_icon.split(".")[1].lower(), bar_icon.split(".")[2])
 old_pkg, old_path = "me.bmax.apatch", "me/bmax/apatch"
 new_path = new_pkg.replace(".", "/")
 
@@ -583,8 +585,7 @@ def sub_text(t, old, new, label):
 #      BottomBarDestination 是三套导航栏（Miuix 底栏/侧栏 + APatch Dock）共用的
 #      数据源，删枚举项、改图标、重排顺序均可一处生效（三套栏与 pager 都按
 #      entries 顺序取页，when 分支按枚举名分发，无硬编码页索引）。
-#      KModule 图标换成主题页"界面风格"选项用的 Icons.Rounded.Dashboard
-#      （ThemeScreenAPatch/Miuix 的 settings_ui_mode 项）；Home 图标换成设备图标。
+#      四个页面的选中/未选中图标统一换成主题页"模糊效果"开关在用的图标。
 bb = "app/src/main/java/" + new_path + "/ui/component/bottombar/BottomBar.kt"
 t = read(bb)
 t = drop(t, """    AModule(
@@ -595,49 +596,21 @@ t = drop(t, """    AModule(
         true
     ),
 """, "BottomBar.kt: AModule 枚举项")
-t = sub_text(t, """    KModule(
-        R.string.kpm,
-        Icons.Filled.Build,
-        Icons.Outlined.Build,
-        true,
-        false
-    ),
-""", """    KModule(
-        R.string.kpm,
-        Icons.Rounded.Dashboard,
-        Icons.Rounded.Dashboard,
-        true,
-        false
-    ),
-""", "BottomBar.kt: KModule 图标")
-# ---- Home 图标改用设备图标（选中/未选中同步，HOME_ICON 可覆盖） ----
-t = sub_text(t, """    Home(
-        R.string.home,
-        Icons.Filled.Home,
-        Icons.Outlined.Home,
-        false,
-        false
-    ),
-""", f"""    Home(
-        R.string.home,
-        {home_icon},
-        {home_icon},
-        false,
-        false
-    ),
-""", "BottomBar.kt: Home 图标")
-t = drop_imports(t, [
-    "import androidx.compose.material.icons.filled.Build\n",
-    "import androidx.compose.material.icons.outlined.Build\n",
-    "import androidx.compose.material.icons.filled.Extension\n",
-    "import androidx.compose.material.icons.outlined.Extension\n",
-    "import androidx.compose.material.icons.filled.Home\n",
-    "import androidx.compose.material.icons.outlined.Home\n",
-])
-for imp in ["import androidx.compose.material.icons.rounded.Dashboard\n", home_icon_import]:
-    if imp not in t:
-        t = t.replace("import androidx.compose.material.icons.Icons\n",
-                      "import androidx.compose.material.icons.Icons\n" + imp, 1)
+
+# ---- 底栏图标统一：4 个页面 × 选中/未选中 = 8 个槽位全部换成同一个图标 ----
+#      行级正则替换，不依赖上游每个条目具体用的图标名；AModule 删掉后正好 8 个。
+icon_line = re.compile(r'^        Icons\.[A-Za-z]+\.[A-Za-z]+,$', re.M)
+slots = icon_line.findall(t)
+if len(slots) != 8:
+    sys.exit(f"[!] BottomBar.kt: 预期 8 个图标槽位，实际 {len(slots)}，源码结构可能已变化")
+t = icon_line.sub(f'        {bar_icon},', t)
+# 原来 filled/outlined 的图标 import 全部作废，只补统一图标那一条
+t = re.sub(r'^import androidx\.compose\.material\.icons\.(?:filled|outlined|rounded)\.\w+\n',
+           '', t, flags=re.M)
+if bar_icon_import not in t:
+    t = t.replace("import androidx.compose.material.icons.Icons\n",
+                  "import androidx.compose.material.icons.Icons\n" + bar_icon_import, 1)
+print(f"[+] 底栏 8 个图标槽位统一为 {bar_icon}（模糊效果开关同款）")
 
 # ---- 底栏顺序：主页 -> 超级用户 -> 内核模块 -> 设置 ----
 #      上游是 Home, KModule, SuperUser, AModule, Settings；AModule 删掉后
@@ -700,7 +673,7 @@ t = sub_text(t, "                            text = apmCount.toString(),\n",
              "                            text = suCount.toString(),\n",
              "HomeStatsCardMiuix.kt: 卡片数量改 suCount")
 write(hsc, t)
-print(f"[+] 导航栏：系统模块剔除 / 卡片入口与标题、数量同步改超级用户 / KPM 用 Dashboard / 主页用设备图标 {home_icon} / 顺序 主页-超级用户-内核模块-设置")
+print(f"[+] 导航栏：系统模块剔除 / 卡片入口与标题、数量同步改超级用户 / 底栏图标统一 {bar_icon} / 顺序 主页-超级用户-内核模块-设置")
 
 # --------------------------------------------------- 6.7 页面切换改为直接跳转
 #     上游 MainPagerState.animateToPage 用 pagerState.scroll + animate 平滑滚动，
@@ -933,8 +906,15 @@ assert "SettingDialogType.SEND_LOG" not in read("app/src/main/java/" + new_path 
 assert "showUninstallDialog" in read("app/src/main/java/" + new_path + "/ui/page/home/HomeAPatch.kt")
 bb = read("app/src/main/java/" + new_path + "/ui/component/bottombar/BottomBar.kt")
 assert "AModule(" not in bb and "Icons.Filled.Build" not in bb
-assert "Icons.Rounded.Dashboard" in bb and "R.string.kpm" in bb
-assert "SuperUser(" in bb
+assert "R.string.kpm" in bb and "SuperUser(" in bb
+# 底栏图标统一：8 个槽位必须全是同一个图标，且只保留对应的那条图标 import
+icon_slots = re.findall(r'^        (Icons\.[A-Za-z]+\.[A-Za-z]+),$', bb, re.M)
+assert len(icon_slots) == 8 and set(icon_slots) == {bar_icon}, icon_slots
+assert bar_icon_import in bb
+assert not [l for l in bb.splitlines()
+            if l.startswith("import androidx.compose.material.icons.")
+            and l != "import androidx.compose.material.icons.Icons"
+            and l + "\n" != bar_icon_import]
 ms = read("app/src/main/java/" + new_path + "/ui/MainScreen.kt")
 assert "BottomBarDestination.AModule" not in ms and "APModuleScreen" not in ms
 assert "userScrollEnabled = false" in ms
@@ -962,9 +942,8 @@ assert 'blurEnabled = settingsRepo.getBoolean("blur_enabled", false)' in tvm
 assert 'settingsRepo.setBoolean("blur_enabled", enabled)' in tvm
 # 全仓库不允许再有任何以 true 为缺省值的 blur_enabled 读取
 assert not [p for p, t in text_files() if 'getBoolean("blur_enabled", true)' in t]
-# 主页设备图标 + 底栏顺序（bb 为改写后的 BottomBar.kt）
+# 底栏顺序（bb 为改写后的 BottomBar.kt）
 assert "Icons.Filled.Home" not in bb and "Icons.Outlined.Home" not in bb
-assert bb.count(home_icon) >= 2 and home_icon_import in bb
 body = re.search(r'enum class BottomBarDestination\(.*?\{\n(.*?)\n\}', bb, re.S).group(1)
 assert re.findall(r'^    (\w+)\($', body, re.M) == ["Home", "SuperUser", "KModule", "Settings"]
 # 界面风格保持上游默认（不改 Miuix 默认值），主题页开关仍可切换
@@ -985,7 +964,7 @@ assert "generateLocaleConfig = false" in read("app/build.gradle.kts")
 assert 'android:localeConfig="@xml/locales_config"' in read("app/src/main/AndroidManifest.xml")
 lc = read("app/src/main/res/xml/locales_config.xml")
 assert 'android:name="en"' in lc and 'android:name="zh-CN"' in lc
-print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / 主页设备图标 / 底栏 主页-超级用户-内核模块-设置 / 语言仅留英文与简体中文 / kpimg 信任表待改写")
+print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / 底栏图标统一 {bar_icon} / 底栏 主页-超级用户-内核模块-设置 / 语言仅留英文与简体中文 / kpimg 信任表待改写")
 PY
 
 # ------------------------------------------- 8. 修补 kpimg 的信任管理器表
