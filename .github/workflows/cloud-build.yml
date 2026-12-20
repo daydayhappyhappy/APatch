@@ -1,0 +1,74 @@
+# 放到 fork 仓库的 .github/workflows/cloud-build.yml
+# 手动触发：Actions -> Cloud Build -> Run workflow
+# 无需配置任何 Secret：签名密钥每次构建现场生成
+name: Cloud Build (0.14.0 / com.mi.apatch)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout (latest main)
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: jetbrains
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+
+      - name: Install Rust / cargo-ndk
+        run: |
+          rustup default stable
+          rustup update stable
+          cargo install cargo-ndk
+          rustup target install aarch64-linux-android
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apd
+          cache-targets: false
+
+      # 改包名、固定版本 1.0 (7758258)、无 v 前缀、去旧版兼容、检查更新默认关闭、
+      # 设置页精简（语言选项隐藏 / 发送日志与卸载剔除）、导航栏精简（系统模块剔除 / 卡片标题与数量同步改超级用户）、
+      # 页面切换直接跳转（瞬时切页 / 无滑屏动画与转场）、模糊效果默认关闭、
+      # 底栏图标统一用模糊效果图标（Icons.Filled.BlurOn，可用 BOTTOM_BAR_ICON 覆盖）、
+      # 底栏顺序 主页-超级用户-内核模块-设置、语言仅留英文与简体中文（设置页语言选项仍隐藏）、
+      # 界面风格默认值不动、修补 kpimg 信任表，只编译正式版并签名
+      - name: Patch sources and build signed Release
+        env:
+          NEW_PKG: com.mi.apatch
+          FIXED_VERSION_NAME: '1.0'
+          FIXED_VERSION_CODE: '7758258'
+          REQUIRE_KP_VERSION: 0.14.0
+          BOTTOM_BAR_ICON: Icons.Filled.BlurOn
+        run: bash cloud-build.sh "$GITHUB_WORKSPACE"
+
+      - name: Upload signed Release APK
+        uses: actions/upload-artifact@v7
+        with:
+          name: APatch-0.14.0-com.mi.apatch-1.0
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload mappings
+        uses: actions/upload-artifact@v7
+        with:
+          name: mappings
+          path: app/build/outputs/mapping/release/
+          if-no-files-found: warn
