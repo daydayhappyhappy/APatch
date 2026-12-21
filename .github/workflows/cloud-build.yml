@@ -72,3 +72,5 @@ jobs:
           name: mappings
           path: app/build/outputs/mapping/release/
           if-no-files-found: warn
+
+          
