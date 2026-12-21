@@ -157,7 +157,7 @@
     <string name="success">成功</string>
     <string name="failure">失败</string>
     <string name="mode_select_page_title">安装</string>
-    <string name="mode_select_page_patch_and_install">直接修补安装（一般选择此项）</string>
+    <string name="mode_select_page_patch_and_install">直接修补安装（常规更新选项）</string>
     <string name="mode_select_page_select_file">选取要修补的启动镜像文件</string>
     <string name="mode_select_page_install_inactive_slot">修补另一槽位（OTA 更新之后）</string>
     <string name="mode_select_page_install_inactive_slot_warning">重启后设备将强制启动到当前未激活的槽位！
