@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================================
-# APatch 云编译脚本，只做以下十二件事：
+# APatch 云编译脚本，只做以下十三件事：
 #   1. 包名 me.bmax.apatch -> com.mi.apatch
 #      （namespace + applicationId + Java/AIDL 目录 + Manifest + proguard +
 #       JNI FindClass 斜杠路径 + Rust DEFAULT_PACKAGE 全量同步）
@@ -41,6 +41,9 @@
 #      删掉其余 42 个 values-* 翻译目录，只保留 values（英文）、values-night、
 #      values-zh-rCN；localeConfig 显式声明 en 与 zh-CN，关闭 AGP 自动生成。
 #      系统设置里的"应用语言"列表因此只列 English / 简体中文（+ 系统默认）
+#  13. 界面风格固定 Miuix、隐藏 APatch 选项：UiMode.fromValue 兜底改 Miuix，
+#      LocalUiMode 默认值、ThemeState.uiMode、loadSettings 与 setUiMode 全部锁 Miuix，
+#      两套主题页的"界面风格"下拉只列 Miuix（不再出现 APatch / 不再能切回去）
 #
 # 用法：  bash cloud-build.sh [源码根目录]      （默认当前目录 / $GITHUB_WORKSPACE）
 # 环境变量：
@@ -425,7 +428,14 @@ def drop_re(t, pat, label):
     return new
 
 def drop_imports(t, lines):
+    """只删正文里确实不再使用的 import；上游若把该组件复用到别处会自动保留。
+    不能无条件删：上游重构后组件可能被同页别的设置项继续引用，删了就是
+    compileReleaseKotlin 的 Unresolved reference（Gradle BUILD FAILED）。"""
     for line in lines:
+        sym = line.strip().removeprefix("import ").split(" as ")[-1].split(".")[-1].strip()
+        body = "\n".join(l for l in t.splitlines() if not l.startswith("import "))
+        if sym and re.search(r"\b" + re.escape(sym) + r"\b", body):
+            continue
         t = t.replace(line, "")
     return t
 
@@ -863,6 +873,118 @@ rp("app/src/main/res/xml/locales_config.xml").write_text(
     '</locale-config>\n', encoding="utf-8")
 print(f"[+] 语言仅留英文 / 简体中文：下拉 3 项（跟随系统 / English / 简体中文），移除 {len(removed)} 个翻译目录，localeConfig = en + zh-CN")
 
+# --------------------------------------------------- 6.10 界面风格固定 Miuix
+#     "固定"要锁四处：fromValue 兜底（旧 prefs 里残留 apatch 也不会切回去）、
+#     LocalUiMode 默认值（首帧）、ThemeState/loadSettings（主题页状态）、
+#     setUiMode（唯一写入口）；MainActivity 走 fromValue，已被兜底覆盖不用改。
+#     "隐藏 APatch 选项"作用于两套主题页的下拉：只列 Miuix，选中项固定 0，
+#     回调只写 Miuix.value，APatch 名称/摘要字符串在页面里彻底不再出现。
+sub("app/src/main/java/" + new_path + "/ui/UiMode.kt",
+    "            else -> APatch\n", "            else -> Miuix\n")
+sub("app/src/main/java/" + new_path + "/ui/UiMode.kt",
+    "staticCompositionLocalOf { UiMode.APatch }", "staticCompositionLocalOf { UiMode.Miuix }")
+
+tvm_file = "app/src/main/java/" + new_path + "/ui/page/theme/ThemeViewModel.kt"
+sub(tvm_file, "    val uiMode: String = UiMode.APatch.value,",
+    "    val uiMode: String = UiMode.Miuix.value,")
+sub(tvm_file, "        pageScale = settingsRepo.getPageScale()\n",
+    "        pageScale = settingsRepo.getPageScale()\n"
+    "        // UI style locked to Miuix: wipe any stale \"apatch\" preference\n"
+    "        settingsRepo.setString(\"ui_mode\", UiMode.Miuix.value)\n")
+sub(tvm_file,
+    "                uiMode = UiMode.fromValue(settingsRepo.getString(\"ui_mode\", UiMode.APatch.value)).value,",
+    "                uiMode = UiMode.Miuix.value,")
+sub(tvm_file,
+    "    fun setUiMode(mode: String) {\n"
+    "        settingsRepo.setString(\"ui_mode\", mode)\n"
+    "        _uiState.update { it.copy(uiMode = mode) }\n"
+    "    }",
+    "    fun setUiMode(mode: String) {\n"
+    "        // UI style is locked to Miuix; the APatch option is hidden\n"
+    "        settingsRepo.setString(\"ui_mode\", UiMode.Miuix.value)\n"
+    "        _uiState.update { it.copy(uiMode = UiMode.Miuix.value) }\n"
+    "    }")
+
+# ---- ThemeScreenMiuix.kt：UI Mode 卡片只列 Miuix ----
+f = "app/src/main/java/" + new_path + "/ui/page/theme/ThemeScreenMiuix.kt"
+t = read(f)
+t = sub_text(t, """            // UI Mode
+            item {
+                SmallTitle(stringResource(R.string.settings_ui_mode))
+                Card(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    DropdownItem(
+                        title = stringResource(R.string.settings_ui_mode),
+                        summary = if (state.uiMode == UiMode.APatch.value) {
+                            stringResource(R.string.settings_ui_mode_apatch_summary)
+                        } else {
+                            stringResource(R.string.settings_ui_mode_miuix_summary)
+                        },
+                        items = listOf(stringResource(R.string.settings_ui_name_miuix), stringResource(R.string.settings_ui_name_apatch)),
+                        selectedIndex = if (state.uiMode == UiMode.APatch.value) 1 else 0,
+                        icon = Icons.Rounded.Dashboard,
+                        onSelectedIndexChange = { index ->
+                            actions.onSetUiMode(if (index == 0) UiMode.Miuix.value else UiMode.APatch.value)
+                        }
+                    )
+                }
+            }
+""", """            // UI Mode: locked to Miuix, APatch option hidden
+            item {
+                SmallTitle(stringResource(R.string.settings_ui_mode))
+                Card(modifier = Modifier.padding(horizontal = 16.dp)) {
+                    DropdownItem(
+                        title = stringResource(R.string.settings_ui_mode),
+                        summary = stringResource(R.string.settings_ui_mode_miuix_summary),
+                        items = listOf(stringResource(R.string.settings_ui_name_miuix)),
+                        selectedIndex = 0,
+                        icon = Icons.Rounded.Dashboard,
+                        onSelectedIndexChange = { actions.onSetUiMode(UiMode.Miuix.value) }
+                    )
+                }
+            }
+""", "ThemeScreenMiuix.kt: UI Mode 卡片")
+write(f, t)
+
+# ---- ThemeScreenAPatch.kt：uiModes 只留 Miuix，下拉锁定 ----
+f = "app/src/main/java/" + new_path + "/ui/page/theme/ThemeScreenAPatch.kt"
+t = read(f)
+t = sub_text(t, """    val uiModes = listOf(
+        stringResource(R.string.settings_ui_name_apatch),
+        stringResource(R.string.settings_ui_name_miuix),
+    )
+""", """    // UI style locked to Miuix; APatch option hidden
+    val uiModes = listOf(
+        stringResource(R.string.settings_ui_name_miuix),
+    )
+""", "ThemeScreenAPatch.kt: uiModes")
+t = sub_text(t, """                DropdownItemAPatch(
+                    icon = Icons.Rounded.Dashboard,
+                    title = stringResource(R.string.settings_ui_mode),
+                    summary = if (state.uiMode == UiMode.APatch.value) {
+                        stringResource(R.string.settings_ui_mode_apatch_summary)
+                    } else {
+                        stringResource(R.string.settings_ui_mode_miuix_summary)
+                    },
+                    items = uiModes,
+                    selectedIndex = if (state.uiMode == UiMode.APatch.value) 0 else 1,
+                    onSelectedIndexChange = {
+                        actions.onSetUiMode(if (it == 0) UiMode.APatch.value else UiMode.Miuix.value)
+                    },
+                )
+""", """                DropdownItemAPatch(
+                    icon = Icons.Rounded.Dashboard,
+                    title = stringResource(R.string.settings_ui_mode),
+                    summary = stringResource(R.string.settings_ui_mode_miuix_summary),
+                    items = uiModes,
+                    selectedIndex = 0,
+                    onSelectedIndexChange = {
+                        actions.onSetUiMode(UiMode.Miuix.value)
+                    },
+                )
+""", "ThemeScreenAPatch.kt: UI Mode 下拉")
+write(f, t)
+print("[+] 界面风格固定 Miuix（fromValue / LocalUiMode / ThemeState / loadSettings / setUiMode 全锁），两套主题页隐藏 APatch 选项")
+
 # ------------------------------------------------------------------- 7. 校验
 left = [p for p, t in text_files() if old_pkg in t or old_path in t]
 if left:
@@ -900,6 +1022,13 @@ for f in ["SettingsAPatch.kt", "SettingsMiuix.kt"]:
     t = read("app/src/main/java/" + new_path + "/ui/page/settings/" + f)
     for token in ["settings_app_language", "R.string.send_log", "home_dialog_uninstall_title", "showUninstallDialog"]:
         assert token not in t, f"{f}: 仍残留 {token}"
+# 下拉组件 import 必须保留：SELinux 模式等设置项仍在用，删了会编译报 Unresolved reference
+for _f, _imp in [
+    ("SettingsAPatch.kt", f"import {new_pkg}.ui.component.settingsitem.DropdownItemAPatch"),
+    ("SettingsMiuix.kt", f"import {new_pkg}.ui.component.settingsitem.DropdownItemMiuix as DropdownItem"),
+]:
+    assert _imp in read("app/src/main/java/" + new_path + "/ui/page/settings/" + _f), \
+        f"{_f}: 缺少仍在使用中的 import {_imp}"
 assert "SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsUiState.kt")
 assert "SettingDialogType.SEND_LOG" not in read("app/src/main/java/" + new_path + "/ui/page/settings/SettingsDialogs.kt")
 # 主界面卸载入口不受影响，别误删
@@ -946,11 +1075,18 @@ assert not [p for p, t in text_files() if 'getBoolean("blur_enabled", true)' in 
 assert "Icons.Filled.Home" not in bb and "Icons.Outlined.Home" not in bb
 body = re.search(r'enum class BottomBarDestination\(.*?\{\n(.*?)\n\}', bb, re.S).group(1)
 assert re.findall(r'^    (\w+)\($', body, re.M) == ["Home", "SuperUser", "KModule", "Settings"]
-# 界面风格保持上游默认（不改 Miuix 默认值），主题页开关仍可切换
+# 界面风格固定 Miuix：兜底、默认值、状态、写入口、两套主题页下拉全部锁死
 um = read("app/src/main/java/" + new_path + "/ui/UiMode.kt")
-assert "else -> APatch" in um and "staticCompositionLocalOf { UiMode.APatch }" in um
-assert "val uiMode: String = UiMode.APatch.value" in tvm
-assert 'settingsRepo.setString("ui_mode", mode)' in tvm
+assert "else -> Miuix" in um and "staticCompositionLocalOf { UiMode.Miuix }" in um
+assert "val uiMode: String = UiMode.Miuix.value" in tvm
+assert 'settingsRepo.setString("ui_mode", UiMode.Miuix.value)' in tvm
+assert "uiMode = UiMode.Miuix.value," in tvm
+assert "UiMode.APatch.value" not in tvm
+for _f in ["ThemeScreenAPatch.kt", "ThemeScreenMiuix.kt"]:
+    _t = read("app/src/main/java/" + new_path + "/ui/page/theme/" + _f)
+    assert "settings_ui_name_apatch" not in _t and "settings_ui_mode_apatch_summary" not in _t, \
+        f"{_f}: 仍残留 APatch 界面风格选项"
+    assert "UiMode.APatch.value" not in _t and "selectedIndex = 0" in _t
 # 语言仅留英文 / 简体中文：候选项、资源目录、localeConfig 三处同步
 import xml.etree.ElementTree as ET
 ar = ET.fromstring(read("app/src/main/res/values/arrays.xml"))
@@ -964,7 +1100,7 @@ assert "generateLocaleConfig = false" in read("app/build.gradle.kts")
 assert 'android:localeConfig="@xml/locales_config"' in read("app/src/main/AndroidManifest.xml")
 lc = read("app/src/main/res/xml/locales_config.xml")
 assert 'android:name="en"' in lc and 'android:name="zh-CN"' in lc
-print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / 底栏图标统一 {bar_icon} / 底栏 主页-超级用户-内核模块-设置 / 语言仅留英文与简体中文 / kpimg 信任表待改写")
+print(f"[✓] 改写完成：{new_pkg} / {fixed_name} ({fixed_code}) / KP {kp_ver} / 无旧版兼容 / 检查更新默认关闭 / 底栏图标统一 {bar_icon} / 底栏 主页-超级用户-内核模块-设置 / 语言仅留英文与简体中文 / 界面风格固定 Miuix / kpimg 信任表待改写")
 PY
 
 # ------------------------------------------- 8. 修补 kpimg 的信任管理器表
