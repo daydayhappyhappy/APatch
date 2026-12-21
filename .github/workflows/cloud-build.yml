@@ -49,7 +49,7 @@ jobs:
       # 页面切换直接跳转（瞬时切页 / 无滑屏动画与转场）、模糊效果默认关闭、
       # 底栏图标统一用模糊效果图标（Icons.Filled.BlurOn，可用 BOTTOM_BAR_ICON 覆盖）、
       # 底栏顺序 主页-超级用户-内核模块-设置、语言仅留英文与简体中文（设置页语言选项仍隐藏）、
-      # 界面风格默认值不动、修补 kpimg 信任表，只编译正式版并签名
+      # 界面风格固定 Miuix 并隐藏 APatch 选项、修补 kpimg 信任表，只编译正式版并签名
       - name: Patch sources and build signed Release
         env:
           NEW_PKG: com.mi.apatch
